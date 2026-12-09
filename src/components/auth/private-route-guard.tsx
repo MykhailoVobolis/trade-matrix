@@ -17,10 +17,18 @@ export function PrivateRouteGuard({ children }: PrivateRouteGuardProps) {
   );
   const isAuthReady = useAuthSessionStore((state) => state.isAuthReady);
   const isAuthenticated = useAuthSessionStore((state) => state.isAuthenticated);
+  const accessRestriction = useAuthSessionStore(
+    (state) => state.accessRestriction,
+  );
   const hasTriedCookieRestoreRef = useRef(false);
 
   useEffect(() => {
     if (!isAuthReady) {
+      return;
+    }
+
+    if (accessRestriction) {
+      router.replace("/app/sign-in");
       return;
     }
 
@@ -37,7 +45,13 @@ export function PrivateRouteGuard({ children }: PrivateRouteGuardProps) {
         }
       });
     }
-  }, [isAuthReady, isAuthenticated, restoreSessionFromRefresh, router]);
+  }, [
+    accessRestriction,
+    isAuthReady,
+    isAuthenticated,
+    restoreSessionFromRefresh,
+    router,
+  ]);
 
   if (!isAuthReady) {
     return (
@@ -47,7 +61,7 @@ export function PrivateRouteGuard({ children }: PrivateRouteGuardProps) {
     );
   }
 
-  if (!isAuthenticated) {
+  if (!isAuthenticated || accessRestriction) {
     return null;
   }
 

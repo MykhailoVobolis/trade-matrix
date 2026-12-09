@@ -2,10 +2,18 @@
 
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
+import { useAuthTwoFactorStore } from "@/lib/auth/auth-two-factor-store";
 
 import { refreshSessionRequest } from "@/lib/auth/auth-api";
 import type { AuthUser, PendingVerification } from "@/lib/auth/auth-model";
-import { setAuthSessionSyncHandlers } from "@/lib/auth/auth-session-sync";
+import {
+  advanceAuthSessionGeneration,
+  getAuthSessionGeneration,
+  isAuthSessionGenerationCurrent,
+  rememberAuthSessionAccessToken,
+  setAuthSessionSyncHandlers,
+} from "@/lib/auth/auth-session-sync";
+import type { AuthAccessRestriction } from "@/lib/auth/auth-session-sync";
 
 type AuthBootstrapStatus = "idle" | "bootstrapping" | "ready";
 
@@ -21,10 +29,16 @@ type AuthSessionStore = {
   isAuthenticated: boolean;
   isAuthReady: boolean;
   bootstrapStatus: AuthBootstrapStatus;
+  accessRestriction: AuthAccessRestriction | null;
+  adminAccessDenied: string | null;
+  isAdminAccessDenied: boolean;
   bootstrapSession: () => Promise<void>;
   restoreSessionFromRefresh: () => Promise<boolean>;
+  beginAuthFlow: () => number;
   completeSignIn: (payload: AuthSessionPayload) => void;
   signOut: () => void;
+  setAdminAccessDenied: (message: string) => void;
+  clearAdminAccessDenied: () => void;
   setPendingVerification: (email: string) => void;
   markVerificationComplete: () => void;
   clearPendingVerification: () => void;
@@ -40,6 +54,9 @@ export const useAuthSessionStore = create<AuthSessionStore>()(
       isAuthenticated: false,
       isAuthReady: false,
       bootstrapStatus: "idle",
+      accessRestriction: null,
+      adminAccessDenied: null,
+      isAdminAccessDenied: false,
       async bootstrapSession() {
         if (get().bootstrapStatus !== "idle") {
           return;
@@ -48,6 +65,7 @@ export const useAuthSessionStore = create<AuthSessionStore>()(
         set({
           bootstrapStatus: "bootstrapping",
         });
+        const authGeneration = getAuthSessionGeneration();
 
         const { accessToken, currentUser } = get();
 
@@ -61,9 +79,13 @@ export const useAuthSessionStore = create<AuthSessionStore>()(
           });
           return;
         }
+        rememberAuthSessionAccessToken(accessToken);
 
         try {
           const session = await refreshSessionRequest();
+
+          if (!isAuthSessionGenerationCurrent(authGeneration)) return;
+          rememberAuthSessionAccessToken(session.accessToken);
 
           set({
             accessToken: session.accessToken,
@@ -71,8 +93,13 @@ export const useAuthSessionStore = create<AuthSessionStore>()(
             isAuthenticated: true,
             isAuthReady: true,
             bootstrapStatus: "ready",
+            accessRestriction: null,
+            adminAccessDenied: null,
+            isAdminAccessDenied: false,
           });
         } catch {
+          if (!isAuthSessionGenerationCurrent(authGeneration)) return;
+
           set({
             accessToken: null,
             currentUser: null,
@@ -91,9 +118,15 @@ export const useAuthSessionStore = create<AuthSessionStore>()(
           bootstrapStatus: "bootstrapping",
           isAuthReady: false,
         });
+        const authGeneration = getAuthSessionGeneration();
 
         try {
           const session = await refreshSessionRequest();
+
+          if (!isAuthSessionGenerationCurrent(authGeneration)) {
+            return get().isAuthenticated;
+          }
+          rememberAuthSessionAccessToken(session.accessToken);
 
           set({
             accessToken: session.accessToken,
@@ -101,10 +134,17 @@ export const useAuthSessionStore = create<AuthSessionStore>()(
             isAuthenticated: true,
             isAuthReady: true,
             bootstrapStatus: "ready",
+            accessRestriction: null,
+            adminAccessDenied: null,
+            isAdminAccessDenied: false,
           });
 
           return true;
         } catch {
+          if (!isAuthSessionGenerationCurrent(authGeneration)) {
+            return get().isAuthenticated;
+          }
+
           set({
             accessToken: null,
             currentUser: null,
@@ -116,16 +156,31 @@ export const useAuthSessionStore = create<AuthSessionStore>()(
           return false;
         }
       },
+      beginAuthFlow() {
+        useAuthTwoFactorStore.getState().clearChallenge();
+        set({
+          pendingVerification: null,
+          accessRestriction: null,
+          adminAccessDenied: null,
+          isAdminAccessDenied: false,
+        });
+        return getAuthSessionGeneration();
+      },
       completeSignIn({ accessToken, currentUser }) {
+        advanceAuthSessionGeneration(accessToken);
         set({
           accessToken,
           currentUser,
           isAuthenticated: true,
           isAuthReady: true,
           bootstrapStatus: "ready",
+          accessRestriction: null,
+          adminAccessDenied: null,
+          isAdminAccessDenied: false,
         });
       },
       signOut() {
+        advanceAuthSessionGeneration();
         set({
           accessToken: null,
           currentUser: null,
@@ -133,7 +188,15 @@ export const useAuthSessionStore = create<AuthSessionStore>()(
           isAuthenticated: false,
           isAuthReady: true,
           bootstrapStatus: "ready",
+          adminAccessDenied: null,
+          isAdminAccessDenied: false,
         });
+      },
+      setAdminAccessDenied(message) {
+        set({ adminAccessDenied: message, isAdminAccessDenied: true });
+      },
+      clearAdminAccessDenied() {
+        set({ adminAccessDenied: null });
       },
       setPendingVerification(email) {
         set({
@@ -193,15 +256,26 @@ export const useAuthSessionStore = create<AuthSessionStore>()(
 
 setAuthSessionSyncHandlers({
   onSessionRefreshed: ({ accessToken, currentUser }) => {
+    const previousState = useAuthSessionStore.getState();
+    const isAdmin = currentUser.role === "ADMIN";
     useAuthSessionStore.setState({
       accessToken,
       currentUser,
       isAuthenticated: true,
       isAuthReady: true,
       bootstrapStatus: "ready",
+      accessRestriction: null,
+      adminAccessDenied: isAdmin
+        ? null
+        : previousState.isAdminAccessDenied
+          ? (previousState.adminAccessDenied ??
+            "Administrator access is required. Your account permissions may have changed.")
+          : null,
+      isAdminAccessDenied: !isAdmin && previousState.isAdminAccessDenied,
     });
   },
-  onSessionInvalidated: () => {
+  onSessionInvalidated: (restriction) => {
+    useAuthTwoFactorStore.getState().clearChallenge();
     useAuthSessionStore.setState({
       accessToken: null,
       currentUser: null,
@@ -209,6 +283,9 @@ setAuthSessionSyncHandlers({
       isAuthenticated: false,
       isAuthReady: true,
       bootstrapStatus: "ready",
+      accessRestriction: restriction ?? null,
+      adminAccessDenied: null,
+      isAdminAccessDenied: false,
     });
   },
 });

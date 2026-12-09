@@ -4,6 +4,9 @@ const API_BASE_URL = (
 
 import type { AuthUser } from "@/lib/auth/auth-model";
 import {
+  getAuthSessionGeneration,
+  isCurrentAuthSessionAccessToken,
+  isAuthSessionGenerationCurrent,
   notifySessionInvalidated,
   notifySessionRefreshed,
 } from "@/lib/auth/auth-session-sync";
@@ -29,11 +32,15 @@ type ApiValidationIssue = {
 };
 
 type ApiErrorPayload = {
-  message?: string;
-  error?: {
-    message?: string;
-    details?: ApiValidationIssue[];
-  };
+  message?: string | string[];
+  code?: string;
+  error?:
+    | string
+    | {
+        code?: string;
+        message?: string;
+        details?: ApiValidationIssue[];
+      };
 };
 
 type RefreshResponse = {
@@ -48,6 +55,7 @@ export class ApiError extends Error {
     message: string,
     public readonly status: number,
     public readonly details: ApiValidationIssue[] = [],
+    public readonly code?: string,
   ) {
     super(message);
     this.name = "ApiError";
@@ -87,7 +95,17 @@ function getErrorMessage(payload: unknown, fallback: string) {
   }
 
   const typedPayload = payload as ApiErrorPayload;
-  return typedPayload.message ?? typedPayload.error?.message ?? fallback;
+  const nestedMessage =
+    typedPayload.error && typeof typedPayload.error === "object"
+      ? typedPayload.error.message
+      : typedPayload.error;
+  return normalizeErrorMessage(
+    typedPayload.message ?? nestedMessage ?? fallback,
+  );
+}
+
+function normalizeErrorMessage(message: string | string[]) {
+  return Array.isArray(message) ? message.join(" ") : message;
 }
 
 function getErrorDetails(payload: unknown) {
@@ -96,10 +114,35 @@ function getErrorDetails(payload: unknown) {
   }
 
   const typedPayload = payload as ApiErrorPayload;
-  return typedPayload.error?.details ?? [];
+  return typedPayload.error && typeof typedPayload.error === "object"
+    ? (typedPayload.error.details ?? [])
+    : [];
 }
 
-let refreshRequestPromise: Promise<string | null> | null = null;
+function getErrorCode(payload: unknown) {
+  if (!payload || typeof payload !== "object") {
+    return undefined;
+  }
+
+  const typedPayload = payload as ApiErrorPayload;
+  return (
+    typedPayload.code ??
+    (typedPayload.error && typeof typedPayload.error === "object"
+      ? typedPayload.error.code
+      : undefined)
+  );
+}
+
+function ensureCurrentAuthSession(generation: number) {
+  if (!isAuthSessionGenerationCurrent(generation)) {
+    throw new ApiError("The authentication session changed.", 401);
+  }
+}
+
+let refreshRequest: {
+  generation: number;
+  promise: Promise<string | null>;
+} | null = null;
 
 async function executeFetch({
   path,
@@ -137,12 +180,17 @@ async function executeFetch({
   };
 }
 
-async function refreshAccessToken(credentials: RequestCredentials) {
-  if (refreshRequestPromise) {
-    return refreshRequestPromise;
+async function refreshAccessToken(
+  credentials: RequestCredentials,
+  generation: number,
+) {
+  if (!isAuthSessionGenerationCurrent(generation)) return null;
+
+  if (refreshRequest?.generation === generation) {
+    return refreshRequest.promise;
   }
 
-  refreshRequestPromise = (async () => {
+  const promise = (async () => {
     const { response, payload } = await executeFetch({
       path: "/api/auth/refresh",
       method: "POST",
@@ -150,24 +198,43 @@ async function refreshAccessToken(credentials: RequestCredentials) {
     });
 
     if (!response.ok) {
-      notifySessionInvalidated();
+      const code = getErrorCode(payload);
+      const restriction =
+        code === "ACCOUNT_BLOCKED" || code === "ACCESS_EXPIRED"
+          ? {
+              code: code as "ACCOUNT_BLOCKED" | "ACCESS_EXPIRED",
+              message: getErrorMessage(
+                payload,
+                "Access to this account is restricted.",
+              ),
+            }
+          : undefined;
+      notifySessionInvalidated(restriction, generation);
       return null;
     }
 
     const refreshPayload = payload as RefreshResponse;
 
-    notifySessionRefreshed({
-      accessToken: refreshPayload.accessToken,
-      currentUser: refreshPayload.user,
-    });
+    if (
+      !notifySessionRefreshed(
+        {
+          accessToken: refreshPayload.accessToken,
+          currentUser: refreshPayload.user,
+        },
+        generation,
+      )
+    ) {
+      return null;
+    }
 
     return refreshPayload.accessToken;
   })();
+  refreshRequest = { generation, promise };
 
   try {
-    return await refreshRequestPromise;
+    return await promise;
   } finally {
-    refreshRequestPromise = null;
+    if (refreshRequest?.promise === promise) refreshRequest = null;
   }
 }
 
@@ -180,6 +247,10 @@ export async function requestJson<T>({
   credentials = "include",
   retryOnUnauthorized = true,
 }: RequestOptions): Promise<T> {
+  const authGeneration = getAuthSessionGeneration();
+  if (accessToken && !isCurrentAuthSessionAccessToken(accessToken)) {
+    throw new ApiError("The authentication session changed.", 401);
+  }
   let requestBody: BodyInit | undefined;
 
   if (body !== undefined) {
@@ -208,6 +279,7 @@ export async function requestJson<T>({
     credentials,
     accessToken,
   });
+  ensureCurrentAuthSession(authGeneration);
 
   if (
     response.status === 401 &&
@@ -215,9 +287,16 @@ export async function requestJson<T>({
     accessToken &&
     path !== "/api/auth/refresh"
   ) {
-    const refreshedAccessToken = await refreshAccessToken(credentials);
+    const refreshedAccessToken = await refreshAccessToken(
+      credentials,
+      authGeneration,
+    );
+    ensureCurrentAuthSession(authGeneration);
 
-    if (refreshedAccessToken) {
+    if (
+      refreshedAccessToken &&
+      isAuthSessionGenerationCurrent(authGeneration)
+    ) {
       const retryResult = await executeFetch({
         path,
         method,
@@ -229,16 +308,35 @@ export async function requestJson<T>({
 
       response = retryResult.response;
       payload = retryResult.payload;
+      ensureCurrentAuthSession(authGeneration);
     }
   }
 
   if (!response.ok) {
+    const code = getErrorCode(payload);
+
+    if (code === "ACCOUNT_BLOCKED" || code === "ACCESS_EXPIRED") {
+      notifySessionInvalidated(
+        {
+          code,
+          message: getErrorMessage(
+            payload,
+            "Access to this account is restricted.",
+          ),
+        },
+        authGeneration,
+      );
+    }
+
     throw new ApiError(
       getErrorMessage(payload, "Request failed."),
       response.status,
       getErrorDetails(payload),
+      code,
     );
   }
+
+  ensureCurrentAuthSession(authGeneration);
 
   return payload as T;
 }
@@ -252,6 +350,10 @@ export async function requestBlob({
   credentials = "include",
   retryOnUnauthorized = true,
 }: RequestOptions): Promise<BlobResponsePayload> {
+  const authGeneration = getAuthSessionGeneration();
+  if (accessToken && !isCurrentAuthSessionAccessToken(accessToken)) {
+    throw new ApiError("The authentication session changed.", 401);
+  }
   let requestBody: BodyInit | undefined;
 
   if (body !== undefined) {
@@ -286,6 +388,7 @@ export async function requestBlob({
     body: requestBody,
     credentials,
   });
+  ensureCurrentAuthSession(authGeneration);
 
   if (
     response.status === 401 &&
@@ -293,9 +396,16 @@ export async function requestBlob({
     accessToken &&
     path !== "/api/auth/refresh"
   ) {
-    const refreshedAccessToken = await refreshAccessToken(credentials);
+    const refreshedAccessToken = await refreshAccessToken(
+      credentials,
+      authGeneration,
+    );
+    ensureCurrentAuthSession(authGeneration);
 
-    if (refreshedAccessToken) {
+    if (
+      refreshedAccessToken &&
+      isAuthSessionGenerationCurrent(authGeneration)
+    ) {
       const retryHeaders = new Headers(headers);
       retryHeaders.set("Authorization", `Bearer ${refreshedAccessToken}`);
 
@@ -305,21 +415,41 @@ export async function requestBlob({
         body: requestBody,
         credentials,
       });
+      ensureCurrentAuthSession(authGeneration);
     }
   }
 
   if (!response.ok) {
     const payload = await parseResponse(response);
+    ensureCurrentAuthSession(authGeneration);
+    const code = getErrorCode(payload);
+
+    if (code === "ACCOUNT_BLOCKED" || code === "ACCESS_EXPIRED") {
+      notifySessionInvalidated(
+        {
+          code,
+          message: getErrorMessage(
+            payload,
+            "Access to this account is restricted.",
+          ),
+        },
+        authGeneration,
+      );
+    }
 
     throw new ApiError(
       getErrorMessage(payload, "Request failed."),
       response.status,
       getErrorDetails(payload),
+      code,
     );
   }
 
+  const blob = await parseBlobResponse(response);
+  ensureCurrentAuthSession(authGeneration);
+
   return {
-    blob: await parseBlobResponse(response),
+    blob,
     headers: response.headers,
   };
 }

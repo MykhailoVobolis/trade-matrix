@@ -2,6 +2,7 @@
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { format } from "date-fns";
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -50,7 +51,13 @@ import { useAuthSessionStore } from "@/lib/auth/auth-session-store";
 import { useAuthTwoFactorStore } from "@/lib/auth/auth-two-factor-store";
 import { cn } from "@/lib/utils";
 
-type SettingsTab = "general" | "security";
+type SettingsTab = "general" | "security" | "admin";
+
+const AdminSettingsPanel = dynamic(() =>
+  import("@/components/settings/admin/admin-settings-panel").then(
+    (module) => module.AdminSettingsPanel,
+  ),
+);
 
 function formatSessionDate(value: string) {
   const date = new Date(value);
@@ -669,6 +676,16 @@ function SecuritySettingsPanel() {
 }
 
 export function SettingsScreen({ currentTab }: { currentTab: SettingsTab }) {
+  const currentUser = useAuthSessionStore((state) => state.currentUser);
+  const adminAccessDenied = useAuthSessionStore(
+    (state) => state.adminAccessDenied,
+  );
+  const isAdminAccessDenied = useAuthSessionStore(
+    (state) => state.isAdminAccessDenied,
+  );
+  const clearAdminAccessDenied = useAuthSessionStore(
+    (state) => state.clearAdminAccessDenied,
+  );
   return (
     <section className="mx-auto flex w-full max-w-7xl flex-1 flex-col gap-8 px-4 py-6 md:px-8 md:py-8">
       <div className="space-y-5">
@@ -696,10 +713,35 @@ export function SettingsScreen({ currentTab }: { currentTab: SettingsTab }) {
           >
             Security
           </SettingsTabLink>
+          {currentUser?.role === "ADMIN" && !isAdminAccessDenied ? (
+            <SettingsTabLink
+              href="/app/settings/admin"
+              active={currentTab === "admin"}
+            >
+              Admin Panel
+            </SettingsTabLink>
+          ) : null}
         </div>
       </div>
 
-      {currentTab === "security" ? (
+      {currentTab !== "admin" && adminAccessDenied ? (
+        <AuthInlineMessage variant="error" title="Admin access unavailable">
+          <div className="flex flex-wrap items-center gap-3">
+            <span>{adminAccessDenied}</span>
+            <button
+              type="button"
+              className="font-medium underline underline-offset-2"
+              onClick={clearAdminAccessDenied}
+            >
+              Dismiss
+            </button>
+          </div>
+        </AuthInlineMessage>
+      ) : null}
+
+      {currentTab === "admin" ? (
+        <AdminSettingsPanel />
+      ) : currentTab === "security" ? (
         <SecuritySettingsPanel />
       ) : (
         <GeneralSettingsPanel />

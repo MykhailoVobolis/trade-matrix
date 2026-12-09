@@ -113,6 +113,10 @@ function toAuthResult(response: AuthResponse) {
 
 function toAuthFlowError(error: unknown) {
   if (error instanceof ApiError) {
+    if (error.code === "ACCOUNT_BLOCKED" || error.code === "ACCESS_EXPIRED") {
+      return error;
+    }
+
     const message = error.message.toLowerCase();
 
     if (message.includes("expired")) {

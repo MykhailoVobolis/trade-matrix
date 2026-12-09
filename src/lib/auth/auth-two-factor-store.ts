@@ -7,6 +7,7 @@ import type {
   PendingTwoFactorChallenge,
   TwoFactorMethod,
 } from "@/lib/auth/auth-model";
+import { advanceAuthSessionGeneration } from "@/lib/auth/auth-session-sync";
 
 type AuthTwoFactorStore = {
   preferredMethod: TwoFactorMethod;
@@ -29,6 +30,7 @@ export const useAuthTwoFactorStore = create<AuthTwoFactorStore>()(
       pendingChallenge: null,
       verifiedAt: null,
       startChallenge({ method, twoFactorToken, redirectTo }) {
+        advanceAuthSessionGeneration();
         set({
           preferredMethod: method,
           pendingChallenge: {
@@ -52,6 +54,7 @@ export const useAuthTwoFactorStore = create<AuthTwoFactorStore>()(
         });
       },
       clearChallenge() {
+        advanceAuthSessionGeneration();
         set({
           pendingChallenge: null,
         });

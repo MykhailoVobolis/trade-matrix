@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { LoaderCircleIcon, ChevronLeftIcon } from "lucide-react";
 import Link from "next/link";
@@ -16,7 +16,12 @@ import {
   resendTwoFactorCodeRequest,
   verifyTwoFactorRequest,
 } from "@/lib/auth/auth-api";
+import { ApiError } from "@/lib/api/http-client";
 import { useAuthSessionStore } from "@/lib/auth/auth-session-store";
+import {
+  getAuthSessionGeneration,
+  isAuthSessionGenerationCurrent,
+} from "@/lib/auth/auth-session-sync";
 import { verifyCodeSchema } from "@/lib/auth/auth-schemas";
 import { useAuthTwoFactorStore } from "@/lib/auth/auth-two-factor-store";
 
@@ -26,6 +31,12 @@ type TwoFactorVerificationProps = {
 
 const maxAttempts = 3;
 
+type TwoFactorChallengeIdentity = {
+  authGeneration: number;
+  issuedAt: string | null;
+  twoFactorToken: string | null;
+};
+
 export function TwoFactorVerification({ method }: TwoFactorVerificationProps) {
   const router = useRouter();
   const challenge = useAuthTwoFactorStore((state) => state.pendingChallenge);
@@ -34,6 +45,8 @@ export function TwoFactorVerification({ method }: TwoFactorVerificationProps) {
   );
   const clearChallenge = useAuthTwoFactorStore((state) => state.clearChallenge);
   const completeSignIn = useAuthSessionStore((state) => state.completeSignIn);
+  const verifyInFlightRef = useRef(false);
+  const resendInFlightRef = useRef(false);
   const [code, setCode] = useState("");
   const [isCodeComplete, setIsCodeComplete] = useState(false);
   const [attemptCount, setAttemptCount] = useState(0);
@@ -45,13 +58,54 @@ export function TwoFactorVerification({ method }: TwoFactorVerificationProps) {
     variant: "error" | "warning";
   } | null>(null);
 
+  function isCurrentChallenge(identity: TwoFactorChallengeIdentity) {
+    if (!isAuthSessionGenerationCurrent(identity.authGeneration)) return false;
+
+    const currentChallenge = useAuthTwoFactorStore.getState().pendingChallenge;
+
+    if (identity.issuedAt === null && identity.twoFactorToken === null) {
+      return currentChallenge === null;
+    }
+
+    return Boolean(
+      currentChallenge &&
+      currentChallenge.issuedAt === identity.issuedAt &&
+      currentChallenge.twoFactorToken === identity.twoFactorToken,
+    );
+  }
+
+  function handleAccessRestriction(error: unknown) {
+    if (
+      !(error instanceof ApiError) ||
+      (error.code !== "ACCOUNT_BLOCKED" && error.code !== "ACCESS_EXPIRED")
+    ) {
+      return false;
+    }
+
+    clearChallenge();
+    router.replace("/app/sign-in");
+    return true;
+  }
+
   const fieldErrorMessage =
     status?.variant === "error" ? status.message : undefined;
   const bannerStatus = status?.variant === "warning" ? status : null;
 
   const verifyMutation = useMutation({
-    mutationFn: verifyTwoFactorRequest,
-    onSuccess: ({ redirectTo, accessToken, currentUser }) => {
+    mutationFn: ({
+      code: submittedCode,
+      twoFactorToken,
+    }: TwoFactorChallengeIdentity & { code: string }) =>
+      verifyTwoFactorRequest({
+        code: submittedCode,
+        twoFactorToken,
+      }),
+    onSuccess: (
+      { redirectTo, accessToken, currentUser },
+      challengeIdentity,
+    ) => {
+      if (!isCurrentChallenge(challengeIdentity)) return;
+
       completeSignIn({
         accessToken,
         currentUser,
@@ -59,7 +113,10 @@ export function TwoFactorVerification({ method }: TwoFactorVerificationProps) {
       completeChallenge();
       router.replace(redirectTo);
     },
-    onError: (error) => {
+    onError: (error, challengeIdentity) => {
+      if (handleAccessRestriction(error)) return;
+      if (!isCurrentChallenge(challengeIdentity)) return;
+
       if (error instanceof AuthFlowError) {
         if (error.code === "invalid_code") {
           const nextAttempt = attemptCount + 1;
@@ -117,11 +174,13 @@ export function TwoFactorVerification({ method }: TwoFactorVerificationProps) {
   });
 
   const resendMutation = useMutation({
-    mutationFn: () =>
+    mutationFn: ({ twoFactorToken }: TwoFactorChallengeIdentity) =>
       resendTwoFactorCodeRequest({
-        twoFactorToken: challenge?.twoFactorToken ?? null,
+        twoFactorToken,
       }),
-    onSuccess: (response) => {
+    onSuccess: (response, challengeIdentity) => {
+      if (!isCurrentChallenge(challengeIdentity)) return;
+
       setAttemptCount(0);
       setIsLocked(false);
       setHasInvalidCode(false);
@@ -132,9 +191,22 @@ export function TwoFactorVerification({ method }: TwoFactorVerificationProps) {
         redirectTo: challenge?.redirectTo ?? "/app",
       });
     },
+    onError: (error, challengeIdentity) => {
+      if (handleAccessRestriction(error)) return;
+      if (!isCurrentChallenge(challengeIdentity)) return;
+    },
   });
 
   async function handleSubmit() {
+    if (
+      verifyInFlightRef.current ||
+      resendInFlightRef.current ||
+      verifyMutation.isPending ||
+      resendMutation.isPending
+    ) {
+      return;
+    }
+
     const parsed = verifyCodeSchema.safeParse({ code });
 
     if (!parsed.success) {
@@ -150,14 +222,19 @@ export function TwoFactorVerification({ method }: TwoFactorVerificationProps) {
     setHasInvalidCode(false);
     setStatus(null);
     verifyMutation.reset();
+    verifyInFlightRef.current = true;
 
     try {
       await verifyMutation.mutateAsync({
+        authGeneration: getAuthSessionGeneration(),
         code: parsed.data.code,
+        issuedAt: challenge?.issuedAt ?? null,
         twoFactorToken: challenge?.twoFactorToken ?? null,
       });
     } catch {
       // The mutation error is handled via onError state updates.
+    } finally {
+      verifyInFlightRef.current = false;
     }
   }
 
@@ -197,15 +274,37 @@ export function TwoFactorVerification({ method }: TwoFactorVerificationProps) {
           onResend={
             method === "email"
               ? async () => {
-                  await resendMutation.mutateAsync();
+                  if (
+                    verifyInFlightRef.current ||
+                    resendInFlightRef.current ||
+                    verifyMutation.isPending ||
+                    resendMutation.isPending
+                  ) {
+                    return;
+                  }
+
+                  resendInFlightRef.current = true;
+                  try {
+                    await resendMutation.mutateAsync({
+                      authGeneration: getAuthSessionGeneration(),
+                      issuedAt: challenge?.issuedAt ?? null,
+                      twoFactorToken: challenge?.twoFactorToken ?? null,
+                    });
+                  } finally {
+                    resendInFlightRef.current = false;
+                  }
                 }
               : undefined
           }
           resendCountdownSeconds={30}
-          disabled={verifyMutation.isPending}
+          disabled={verifyMutation.isPending || resendMutation.isPending}
           invalid={hasInvalidCode}
           fieldError={fieldErrorMessage}
-          onEnter={isLocked ? undefined : handleSubmit}
+          onEnter={
+            isLocked || verifyMutation.isPending || resendMutation.isPending
+              ? undefined
+              : handleSubmit
+          }
           footerText={
             method === "totp"
               ? "Use the latest code shown in your authenticator app."
@@ -225,13 +324,18 @@ export function TwoFactorVerification({ method }: TwoFactorVerificationProps) {
         <Button
           size="lg"
           className="mt-8 h-12 w-full rounded-xl text-base"
-          disabled={!isCodeComplete || verifyMutation.isPending || isLocked}
+          disabled={
+            !isCodeComplete ||
+            verifyMutation.isPending ||
+            resendMutation.isPending ||
+            isLocked
+          }
           onClick={handleSubmit}
         >
-          {verifyMutation.isPending ? (
+          {verifyMutation.isPending || resendMutation.isPending ? (
             <>
               <LoaderCircleIcon className="animate-spin" />
-              Verifying...
+              {verifyMutation.isPending ? "Verifying..." : "Sending..."}
             </>
           ) : (
             "Confirm Code"

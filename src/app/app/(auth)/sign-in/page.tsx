@@ -15,7 +15,9 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { PasswordInput } from "@/components/ui/password-input";
 import { getGoogleAuthHref, signInRequest } from "@/lib/auth/auth-api";
+import { ApiError } from "@/lib/api/http-client";
 import { useAuthSessionStore } from "@/lib/auth/auth-session-store";
+import { isAuthSessionGenerationCurrent } from "@/lib/auth/auth-session-sync";
 import { signInSchema, type SignInValues } from "@/lib/auth/auth-schemas";
 import { useAuthTwoFactorStore } from "@/lib/auth/auth-two-factor-store";
 import Link from "next/link";
@@ -28,6 +30,10 @@ export default function SignInPage() {
   const clearPendingVerification = useAuthSessionStore(
     (state) => state.clearPendingVerification,
   );
+  const beginAuthFlow = useAuthSessionStore((state) => state.beginAuthFlow);
+  const accessRestriction = useAuthSessionStore(
+    (state) => state.accessRestriction,
+  );
   const startChallenge = useAuthTwoFactorStore((state) => state.startChallenge);
   const clearChallenge = useAuthTwoFactorStore((state) => state.clearChallenge);
   const form = useForm<SignInValues>({
@@ -39,8 +45,18 @@ export default function SignInPage() {
   });
 
   const signInMutation = useMutation({
-    mutationFn: signInRequest,
-    onSuccess: ({ redirectTo, currentUser, accessToken, pendingTwoFactor }) => {
+    mutationFn: ({
+      values,
+    }: {
+      values: SignInValues;
+      authGeneration: number;
+    }) => signInRequest(values),
+    onSuccess: (
+      { redirectTo, currentUser, accessToken, pendingTwoFactor },
+      variables,
+    ) => {
+      if (!isAuthSessionGenerationCurrent(variables.authGeneration)) return;
+
       clearPendingVerification();
 
       if (pendingTwoFactor) {
@@ -65,10 +81,21 @@ export default function SignInPage() {
       router.replace(redirectTo);
     },
   });
+  const showSignInError =
+    signInMutation.error &&
+    isAuthSessionGenerationCurrent(
+      signInMutation.variables?.authGeneration ?? -1,
+    ) &&
+    !(
+      signInMutation.error instanceof ApiError &&
+      (signInMutation.error.code === "ACCOUNT_BLOCKED" ||
+        signInMutation.error.code === "ACCESS_EXPIRED")
+    );
 
   const handleSubmit = form.handleSubmit((values) => {
+    const authGeneration = beginAuthFlow();
     signInMutation.reset();
-    return signInMutation.mutateAsync(values);
+    return signInMutation.mutateAsync({ values, authGeneration });
   });
 
   return (
@@ -79,7 +106,15 @@ export default function SignInPage() {
       >
         <AuthFormShell className="border-none bg-transparent shadow-none ring-0">
           <form className="space-y-5" onSubmit={handleSubmit} noValidate>
-            {signInMutation.error ? (
+            {accessRestriction ? (
+              <AuthInlineMessage
+                variant="error"
+                title="Account access restricted"
+              >
+                {accessRestriction.message} Contact the administrator for help.
+              </AuthInlineMessage>
+            ) : null}
+            {showSignInError ? (
               <AuthInlineMessage variant="error" title="Sign-in failed">
                 {signInMutation.error.message}
               </AuthInlineMessage>
