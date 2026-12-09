@@ -350,8 +350,8 @@ export function AdminSettingsPanel() {
   const [modeDraft, setModeDraft] = useState<RegistrationMode | null>(null);
   const [email, setEmail] = useState("");
   const [emailError, setEmailError] = useState("");
-  const [newTermUnit, setNewTermUnit] = useState<AccessTermUnit>("UNLIMITED");
-  const [newTermValue, setNewTermValue] = useState("14");
+  const [newTermUnit, setNewTermUnit] = useState<AccessTermUnit | null>(null);
+  const [newTermValue, setNewTermValue] = useState("7");
   const [newTermError, setNewTermError] = useState("");
   const [emailToDelete, setEmailToDelete] = useState<AllowedEmail | null>(null);
   const [emailPage, setEmailPage] = useState(1);
@@ -594,7 +594,7 @@ export function AdminSettingsPanel() {
       accessTerm,
     }: {
       email: string;
-      accessTerm: AccessTermInput;
+      accessTerm?: AccessTermInput;
     }) =>
       addAllowedEmailRequest({
         accessToken: accessToken!,
@@ -604,8 +604,8 @@ export function AdminSettingsPanel() {
     onSuccess: () => {
       setEmail("");
       setEmailError("");
-      setNewTermUnit("UNLIMITED");
-      setNewTermValue("14");
+      setNewTermUnit(null);
+      setNewTermValue("7");
       setNewTermError("");
       void queryClient.invalidateQueries({
         queryKey: ["admin", currentUser?.id, "allowed-emails"],
@@ -705,10 +705,18 @@ export function AdminSettingsPanel() {
       });
     },
     onSuccess: async (updatedAccess, { action }) => {
-      const queryKey = ["admin", currentUser?.id, "users"];
-      await queryClient.cancelQueries({ queryKey });
+      const usersQueryKey = ["admin", currentUser?.id, "users"];
+      const allowedEmailsQueryKey = [
+        "admin",
+        currentUser?.id,
+        "allowed-emails",
+      ];
+      await Promise.all([
+        queryClient.cancelQueries({ queryKey: usersQueryKey }),
+        queryClient.cancelQueries({ queryKey: allowedEmailsQueryKey }),
+      ]);
       queryClient.setQueriesData<Paginated<AdminUser>>(
-        { queryKey },
+        { queryKey: usersQueryKey },
         (cachedUsers) => {
           if (!cachedUsers) return cachedUsers;
 
@@ -726,10 +734,34 @@ export function AdminSettingsPanel() {
           };
         },
       );
+      queryClient.setQueriesData<Paginated<AllowedEmail>>(
+        { queryKey: allowedEmailsQueryKey },
+        (cachedEmails) => {
+          if (!cachedEmails) return cachedEmails;
+
+          return {
+            ...cachedEmails,
+            items: cachedEmails.items.map((cachedEmail) =>
+              cachedEmail.user?.id === updatedAccess.id
+                ? {
+                    ...cachedEmail,
+                    user: {
+                      ...cachedEmail.user,
+                      ...updatedAccess,
+                    },
+                  }
+                : cachedEmail,
+            ),
+          };
+        },
+      );
       setUsersNotice("");
       setDialogAction(null);
       setSelectedUser(null);
-      await queryClient.invalidateQueries({ queryKey });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: usersQueryKey }),
+        queryClient.invalidateQueries({ queryKey: allowedEmailsQueryKey }),
+      ]);
     },
     onError: (error, { user }) => {
       if (error instanceof ApiError && error.status === 404) {
@@ -927,12 +959,9 @@ export function AdminSettingsPanel() {
     (usersQuery.isPending || usersQuery.isPlaceholderData);
   const allowedEmailSkeletonCount = Math.max(
     1,
-    Math.min(emailsQuery.data?.items.length || 3, 5),
+    emailsQuery.data ? visibleAllowedEmailItems.length : 3,
   );
-  const userSkeletonCount = Math.max(
-    1,
-    Math.min(usersQuery.data?.items.length || 3, 5),
-  );
+  const userSkeletonCount = Math.max(1, usersQuery.data ? userItems.length : 3);
 
   return (
     <div className="space-y-8">
@@ -1033,7 +1062,7 @@ export function AdminSettingsPanel() {
 
       <Section
         title="Allowed emails"
-        description="In Restricted mode, these email addresses can register. Removing one does not affect existing accounts."
+        description="In Restricted mode, these email addresses can register. If no duration is selected, new emails default to Unlimited and existing accounts keep current access. Removing an email does not affect an existing account."
       >
         <form
           className="grid gap-4 md:grid-cols-2 xl:grid-cols-[minmax(0,1fr)_minmax(11rem,0.45fr)_minmax(10rem,0.35fr)_auto] xl:items-end"
@@ -1054,8 +1083,10 @@ export function AdminSettingsPanel() {
               );
               return;
             }
-            const accessTerm = createAccessTermInput(newTermUnit, newTermValue);
-            if (!accessTerm) {
+            const accessTerm = newTermUnit
+              ? createAccessTermInput(newTermUnit, newTermValue)
+              : undefined;
+            if (newTermUnit && !accessTerm) {
               const durationResult = accessTermValueSchema.safeParse(
                 Number(newTermValue),
               );
@@ -1069,7 +1100,7 @@ export function AdminSettingsPanel() {
             }
             addEmailMutation.mutate({
               email: result.data,
-              accessTerm,
+              ...(accessTerm ? { accessTerm } : {}),
             });
           }}
         >
@@ -1094,20 +1125,25 @@ export function AdminSettingsPanel() {
               value={newTermUnit}
               disabled={addEmailMutation.isPending}
               onValueChange={(value) => {
-                setNewTermUnit(value as AccessTermUnit);
+                const nextUnit = value as AccessTermUnit;
+                setNewTermUnit(nextUnit);
+                if (nextUnit === "DAYS") setNewTermValue("7");
+                if (nextUnit === "MONTHS") setNewTermValue("1");
                 setNewTermError("");
               }}
             >
               <SelectTrigger
                 id="new-access-unit"
-                className="data-[size=default]:h-10 min-w-52 rounded-lg border-border/70 bg-background px-3 text-sm shadow-sm shadow-black/[0.02]"
+                className="data-[size=default]:h-10 data-placeholder:text-foreground min-w-52 rounded-lg border-border/70 bg-background px-3 text-sm shadow-sm shadow-black/[0.02]"
               >
                 <SelectValue>
-                  {newTermUnit === "UNLIMITED"
-                    ? "Unlimited"
-                    : newTermUnit === "DAYS"
+                  {(value: AccessTermUnit | null) =>
+                    value === "DAYS"
                       ? "Days"
-                      : "Months"}
+                      : value === "MONTHS"
+                        ? "Months"
+                        : "Unlimited"
+                  }
                 </SelectValue>
               </SelectTrigger>
               <SelectContent
@@ -1128,7 +1164,7 @@ export function AdminSettingsPanel() {
               </SelectContent>
             </Select>
           </div>
-          {newTermUnit !== "UNLIMITED" ? (
+          {newTermUnit !== null && newTermUnit !== "UNLIMITED" ? (
             <div className="grid gap-2">
               <Label htmlFor="new-access-value">
                 Number of {newTermUnit.toLowerCase()}
@@ -1233,7 +1269,7 @@ export function AdminSettingsPanel() {
                   <dl className="mt-4 grid min-w-0 grid-cols-2 gap-x-4 gap-y-3 text-sm">
                     <div className="min-w-0">
                       <dt className="text-xs text-muted-foreground">Access</dt>
-                      <dd className="mt-1">
+                      <dd className="mt-1 text-left">
                         <AllowedEmailAccessBadge item={item} />
                       </dd>
                     </div>
@@ -1274,9 +1310,11 @@ export function AdminSettingsPanel() {
                 <TableHead className="h-12 w-[27%] px-3 sm:px-5">
                   Email
                 </TableHead>
-                <TableHead className="w-[15%] px-2 sm:px-3">Access</TableHead>
-                <TableHead className="w-[24%] px-2 sm:px-3">Expires</TableHead>
                 <TableHead className="w-[25%] px-2 sm:px-3">Added</TableHead>
+                <TableHead className="w-[15%] pl-0 pr-2 text-left sm:pr-3">
+                  Access
+                </TableHead>
+                <TableHead className="w-[24%] px-2 sm:px-3">Expires</TableHead>
                 <TableHead className="w-[9%] px-1 sm:px-2" />
               </TableRow>
             </TableHeader>
@@ -1294,13 +1332,13 @@ export function AdminSettingsPanel() {
                           <Skeleton className="h-4 w-3/4" />
                         </TableCell>
                         <TableCell className="px-2 py-4 sm:px-3">
-                          <Skeleton className="h-5 w-16 rounded-full" />
-                        </TableCell>
-                        <TableCell className="px-2 py-4 sm:px-3">
                           <div className="space-y-1">
                             <Skeleton className="h-4 w-24" />
                             <Skeleton className="h-3 w-14" />
                           </div>
+                        </TableCell>
+                        <TableCell className="py-4 pl-0 pr-2 text-left sm:pr-3">
+                          <Skeleton className="h-5 w-16 rounded-full" />
                         </TableCell>
                         <TableCell className="px-2 py-4 sm:px-3">
                           <div className="space-y-1">
@@ -1319,7 +1357,13 @@ export function AdminSettingsPanel() {
                       <TableCell className="truncate px-3 py-4 font-medium sm:px-5">
                         {item.email}
                       </TableCell>
-                      <TableCell className="px-2 py-4 sm:px-3">
+                      <TableCell
+                        className="min-w-0 px-2 py-4 text-muted-foreground sm:px-3"
+                        title={formatDate(item.createdAt)}
+                      >
+                        <DateTimeDisplay value={item.createdAt} />
+                      </TableCell>
+                      <TableCell className="py-4 pl-0 pr-2 text-left sm:pr-3">
                         <AllowedEmailAccessBadge item={item} />
                       </TableCell>
                       <TableCell
@@ -1331,12 +1375,6 @@ export function AdminSettingsPanel() {
                         }
                       >
                         <AllowedEmailExpires item={item} />
-                      </TableCell>
-                      <TableCell
-                        className="min-w-0 px-2 py-4 text-muted-foreground sm:px-3"
-                        title={formatDate(item.createdAt)}
-                      >
-                        <DateTimeDisplay value={item.createdAt} />
                       </TableCell>
                       <TableCell className="px-1 py-4 text-center sm:px-2">
                         {renderAllowedEmailActions(item)}
@@ -1494,7 +1532,7 @@ export function AdminSettingsPanel() {
                         <dt className="text-xs text-muted-foreground">
                           Access
                         </dt>
-                        <dd className="mt-1 text-muted-foreground">
+                        <dd className="mt-1 text-left text-muted-foreground">
                           <UserAccessBadge
                             status={getVisibleAccessStatus(
                               user.accessStatus,
@@ -1540,10 +1578,10 @@ export function AdminSettingsPanel() {
                 <TableHead className="h-14 w-[12%] px-4 text-sm">
                   Location
                 </TableHead>
-                <TableHead className="h-14 w-[9%] px-2 text-sm">
+                <TableHead className="h-14 w-[9%] pl-0 pr-2 text-left text-sm">
                   Access
                 </TableHead>
-                <TableHead className="h-14 w-[19%] px-3 text-sm">
+                <TableHead className="h-14 w-[19%] pl-8 pr-3 text-sm">
                   Expires
                 </TableHead>
                 <TableHead className="h-14 w-[7%] whitespace-normal px-1 text-xs">
@@ -1572,10 +1610,10 @@ export function AdminSettingsPanel() {
                       <TableCell className="px-4 py-5">
                         <Skeleton className="h-4 w-2/3" />
                       </TableCell>
-                      <TableCell className="px-2 py-5">
+                      <TableCell className="py-5 pl-0 pr-2 text-left">
                         <Skeleton className="h-5 w-16 rounded-full" />
                       </TableCell>
-                      <TableCell className="px-3 py-5">
+                      <TableCell className="py-5 pl-8 pr-3">
                         <div className="space-y-1">
                           <Skeleton className="h-4 w-24" />
                           <Skeleton className="h-3 w-14" />
@@ -1595,7 +1633,7 @@ export function AdminSettingsPanel() {
                     );
 
                     return (
-                      <TableRow key={user.id} className="hover:bg-transparent">
+                      <TableRow key={user.id}>
                         <TableCell className="px-4 py-5">
                           <div className="truncate font-medium">
                             {user.firstName} {user.lastName}
@@ -1634,7 +1672,7 @@ export function AdminSettingsPanel() {
                         >
                           {activeSession?.location?.trim() || "—"}
                         </TableCell>
-                        <TableCell className="px-2 py-5">
+                        <TableCell className="py-5 pl-0 pr-2 text-left">
                           <UserAccessBadge
                             status={getVisibleAccessStatus(
                               user.accessStatus,
@@ -1643,7 +1681,7 @@ export function AdminSettingsPanel() {
                           />
                         </TableCell>
                         <TableCell
-                          className="px-3 py-5 text-muted-foreground"
+                          className="py-5 pl-8 pr-3 text-muted-foreground"
                           title={formatDate(user.accessExpiresAt)}
                         >
                           <DateTimeDisplay value={user.accessExpiresAt} />
@@ -1740,7 +1778,10 @@ export function AdminSettingsPanel() {
                   value={termUnit}
                   disabled={allowedEmailAccessMutation.isPending}
                   onValueChange={(value) => {
-                    setTermUnit(value as AccessTermUnit);
+                    const nextUnit = value as AccessTermUnit;
+                    setTermUnit(nextUnit);
+                    if (nextUnit === "DAYS") setTermValue("7");
+                    if (nextUnit === "MONTHS") setTermValue("1");
                     setTermError("");
                   }}
                 >

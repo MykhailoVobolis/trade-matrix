@@ -58,13 +58,13 @@ export function addAllowedEmailRequest({
 }: {
   accessToken: string;
   email: string;
-  accessTerm: AccessTermInput;
+  accessTerm?: AccessTermInput;
 }) {
   return requestJson<AllowedEmail>({
     path: "/api/admin/allowed-emails",
     method: "POST",
     accessToken,
-    body: { email, accessTerm },
+    body: accessTerm ? { email, accessTerm } : { email },
   });
 }
 

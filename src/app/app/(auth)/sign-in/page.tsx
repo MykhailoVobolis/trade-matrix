@@ -231,6 +231,10 @@ function SignInForm() {
           <AuthGoogleButton
             nativeButton={false}
             onClick={markGoogleAuthIntent}
+            onContextMenu={markGoogleAuthIntent}
+            onAuxClick={(event) => {
+              if (event.button === 1) markGoogleAuthIntent();
+            }}
             render={<Link href={getGoogleAuthHref()} />}
           />
           <p className="text-center text-sm text-muted-foreground">
