@@ -483,7 +483,7 @@ export function TablesScreen() {
             <div className="space-y-2">
               <div className="flex flex-wrap items-center gap-2">
                 <CardTitle className="text-2xl font-semibold tracking-tight">
-                  Таблиці бази даних
+                  Імпорт даних
                 </CardTitle>
                 <span className="rounded-full bg-muted px-2.5 py-1 text-xs font-medium text-muted-foreground">
                   {isStatsLoading
@@ -497,10 +497,9 @@ export function TablesScreen() {
                 </span>
               </div>
               <CardDescription className="max-w-3xl text-sm">
-                Завантажуйте XLSX або CSV-файли таблиць сюди перед тим, як вони
-                потраплять у пайплайн обробки. Шукайте за назвою файлу,
-                фільтруйте за статусом і відстежуйте прогрес імпорту в одному
-                місці.
+                Завантажте сюди файли у форматах XLSX або CSV для імпорту й
+                подальшої обробки. Шукайте за назвою файлу, фільтруйте за
+                статусом і відстежуйте прогрес імпорту в одному місці.
               </CardDescription>
             </div>
           </div>
@@ -525,9 +524,7 @@ export function TablesScreen() {
             ) : (
               <CloudUploadIcon />
             )}
-            {uploadMutation.isPending
-              ? "Завантажуємо..."
-              : "Завантажити таблиці"}
+            {uploadMutation.isPending ? "Завантажуємо..." : "Завантажити файли"}
           </Button>
         </CardHeader>
 

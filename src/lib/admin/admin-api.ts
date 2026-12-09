@@ -1,5 +1,6 @@
 import { requestJson } from "@/lib/api/http-client";
 import type {
+  AccessTermInput,
   AccessTermUnit,
   AdminUserAccess,
   AllowedEmail,
@@ -53,15 +54,34 @@ export function getAllowedEmailsRequest({
 export function addAllowedEmailRequest({
   accessToken,
   email,
+  accessTerm,
 }: {
   accessToken: string;
   email: string;
+  accessTerm: AccessTermInput;
 }) {
   return requestJson<AllowedEmail>({
     path: "/api/admin/allowed-emails",
     method: "POST",
     accessToken,
-    body: { email },
+    body: { email, accessTerm },
+  });
+}
+
+export function updateAllowedEmailAccessTermRequest({
+  accessToken,
+  emailId,
+  accessTerm,
+}: {
+  accessToken: string;
+  emailId: string;
+  accessTerm: AccessTermInput;
+}) {
+  return requestJson<AllowedEmail>({
+    path: `/api/admin/allowed-emails/${encodeURIComponent(emailId)}/access-term`,
+    method: "PATCH",
+    accessToken,
+    body: accessTerm,
   });
 }
 

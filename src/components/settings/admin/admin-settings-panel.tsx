@@ -11,6 +11,7 @@ import { format } from "date-fns";
 import {
   ChevronLeftIcon,
   ChevronRightIcon,
+  ClockIcon,
   LaptopIcon,
   LoaderCircleIcon,
   MoreHorizontalIcon,
@@ -37,6 +38,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Skeleton } from "@/components/ui/skeleton";
 import {
   Select,
   SelectContent,
@@ -59,16 +61,18 @@ import {
   getAllowedEmailsRequest,
   getRegistrationPolicyRequest,
   setAdminUserBlockedRequest,
-  updateAdminUserAccessRequest,
+  updateAllowedEmailAccessTermRequest,
   updateRegistrationPolicyRequest,
 } from "@/lib/admin/admin-api";
 import type {
+  AccessTermInput,
   AllowedEmail,
   AccessTermUnit,
   AdminUser,
   AdminUserSession,
   Paginated,
   RegistrationMode,
+  UserAccessStatus,
 } from "@/lib/admin/admin-model";
 import {
   accessTermValueSchema,
@@ -113,18 +117,111 @@ function DateTimeDisplay({ value }: { value: string | null }) {
   );
 }
 
-function UserAccessBadge({ blocked }: { blocked: boolean }) {
+function getVisibleAccessStatus(
+  accessStatus: UserAccessStatus,
+  blockedAt: string | null,
+): UserAccessStatus {
+  if (blockedAt || accessStatus === "BLOCKED") return "BLOCKED";
+  if (accessStatus === "EXPIRED") return "EXPIRED";
+  return "ACTIVE";
+}
+
+function UserAccessBadge({ status }: { status: UserAccessStatus }) {
+  const label =
+    status === "BLOCKED"
+      ? "Blocked"
+      : status === "EXPIRED"
+        ? "Expired"
+        : "Active";
+  const isRestricted = status === "BLOCKED" || status === "EXPIRED";
+
   return (
     <span
       className={
-        blocked
+        isRestricted
           ? "inline-flex rounded-full bg-destructive/10 px-2 py-0.5 text-xs font-medium text-destructive"
           : "inline-flex rounded-full bg-sidebar-primary/10 px-2 py-0.5 text-xs font-medium text-sidebar-primary"
       }
     >
-      {blocked ? "Blocked" : "Active"}
+      {label}
     </span>
   );
+}
+
+function AllowedEmailAccessBadge({ item }: { item: AllowedEmail }) {
+  if (!item.accessTerm) {
+    return <span className="text-sm text-muted-foreground">Unavailable</span>;
+  }
+
+  if (item.user?.blockedAt) {
+    return <UserAccessBadge status="BLOCKED" />;
+  }
+
+  if (item.accessTerm.state === "PENDING") {
+    return <UserAccessBadge status="ACTIVE" />;
+  }
+
+  if (!item.user) {
+    return <span className="text-sm text-muted-foreground">Not linked</span>;
+  }
+
+  return (
+    <UserAccessBadge
+      status={getVisibleAccessStatus(
+        item.user.accessStatus,
+        item.user.blockedAt,
+      )}
+    />
+  );
+}
+
+function AllowedEmailExpires({ item }: { item: AllowedEmail }) {
+  if (!item.accessTerm) {
+    return <span className="text-sm text-muted-foreground">Unavailable</span>;
+  }
+
+  if (item.accessTerm.state === "APPLIED") {
+    if (item.user) {
+      return <DateTimeDisplay value={item.user.accessExpiresAt} />;
+    }
+
+    return (
+      <span className="text-sm text-muted-foreground">Previously applied</span>
+    );
+  }
+
+  if (item.accessTerm.unit === "UNLIMITED") {
+    return <span>Unlimited</span>;
+  }
+
+  const value = item.accessTerm.value;
+  if (value === null) return <span>—</span>;
+
+  const unit = item.accessTerm.unit === "DAYS" ? "day" : "month";
+
+  return (
+    <span className="flex flex-col leading-tight">
+      <span>
+        {value} {unit}
+        {value === 1 ? "" : "s"}
+      </span>
+      <span className="text-xs text-muted-foreground">After confirmation</span>
+    </span>
+  );
+}
+
+function createAccessTermInput(
+  unit: AccessTermUnit,
+  value: string,
+): AccessTermInput | null {
+  if (unit === "UNLIMITED") return { unit };
+
+  const result = accessTermValueSchema.safeParse(Number(value));
+  if (!result.success) return null;
+
+  return unit === "DAYS"
+    ? { unit: "DAYS", value: result.data }
+    : { unit: "MONTHS", value: result.data };
 }
 
 function getErrorMessage(error: unknown) {
@@ -253,6 +350,9 @@ export function AdminSettingsPanel() {
   const [modeDraft, setModeDraft] = useState<RegistrationMode | null>(null);
   const [email, setEmail] = useState("");
   const [emailError, setEmailError] = useState("");
+  const [newTermUnit, setNewTermUnit] = useState<AccessTermUnit>("UNLIMITED");
+  const [newTermValue, setNewTermValue] = useState("14");
+  const [newTermError, setNewTermError] = useState("");
   const [emailToDelete, setEmailToDelete] = useState<AllowedEmail | null>(null);
   const [emailPage, setEmailPage] = useState(1);
   const [emailLimit, setEmailLimit] = useState(5);
@@ -262,8 +362,10 @@ export function AdminSettingsPanel() {
   const [search, setSearch] = useState("");
   const [usersNotice, setUsersNotice] = useState("");
   const [selectedUser, setSelectedUser] = useState<AdminUser | null>(null);
+  const [selectedAllowedEmail, setSelectedAllowedEmail] =
+    useState<AllowedEmail | null>(null);
   const [dialogAction, setDialogAction] = useState<
-    "sessions" | "term" | "block" | "unblock" | null
+    "sessions" | "email-term" | "block" | "unblock" | null
   >(null);
   const [termUnit, setTermUnit] = useState<AccessTermUnit>("DAYS");
   const [termValue, setTermValue] = useState("14");
@@ -340,6 +442,7 @@ export function AdminSettingsPanel() {
         page: emailPage,
         limit: emailLimit,
       }),
+    placeholderData: (previousData) => previousData,
     enabled: queryEnabled,
     retry: shouldRetryAdminQuery,
   });
@@ -359,6 +462,7 @@ export function AdminSettingsPanel() {
         limit: usersLimit,
         search,
       }),
+    placeholderData: (previousData) => previousData,
     enabled: queryEnabled,
     retry: shouldRetryAdminQuery,
   });
@@ -380,6 +484,9 @@ export function AdminSettingsPanel() {
     : undefined;
   const visibleAllowedEmailItems = allowedEmailItems.filter(
     (item) => item.email.trim().toLowerCase() !== protectedAdminEmail,
+  );
+  const hasLegacyAllowedEmailResponse = visibleAllowedEmailItems.some(
+    (item) => !item.accessTerm,
   );
   const hiddenAdminEmailOnCurrentPage =
     visibleAllowedEmailItems.length < allowedEmailItems.length;
@@ -482,13 +589,29 @@ export function AdminSettingsPanel() {
     onError: handleAdminRequired,
   });
   const addEmailMutation = useMutation({
-    mutationFn: (nextEmail: string) =>
-      addAllowedEmailRequest({ accessToken: accessToken!, email: nextEmail }),
+    mutationFn: ({
+      email: nextEmail,
+      accessTerm,
+    }: {
+      email: string;
+      accessTerm: AccessTermInput;
+    }) =>
+      addAllowedEmailRequest({
+        accessToken: accessToken!,
+        email: nextEmail,
+        accessTerm,
+      }),
     onSuccess: () => {
       setEmail("");
       setEmailError("");
+      setNewTermUnit("UNLIMITED");
+      setNewTermValue("14");
+      setNewTermError("");
       void queryClient.invalidateQueries({
         queryKey: ["admin", currentUser?.id, "allowed-emails"],
+      });
+      void queryClient.invalidateQueries({
+        queryKey: ["admin", currentUser?.id, "users"],
       });
     },
     onError: (error) => {
@@ -498,6 +621,41 @@ export function AdminSettingsPanel() {
           ? "This email is already allowed."
           : getErrorMessage(error),
       );
+    },
+  });
+  const allowedEmailAccessMutation = useMutation({
+    mutationFn: ({
+      emailId,
+      accessTerm,
+    }: {
+      emailId: string;
+      accessTerm: AccessTermInput;
+    }) =>
+      updateAllowedEmailAccessTermRequest({
+        accessToken: accessToken!,
+        emailId,
+        accessTerm,
+      }),
+    onSuccess: async () => {
+      setDialogAction(null);
+      setSelectedAllowedEmail(null);
+      setTermError("");
+      await Promise.all([
+        queryClient.invalidateQueries({
+          queryKey: ["admin", currentUser?.id, "allowed-emails"],
+        }),
+        queryClient.invalidateQueries({
+          queryKey: ["admin", currentUser?.id, "users"],
+        }),
+      ]);
+    },
+    onError: (error) => {
+      if (error instanceof ApiError && error.status === 404) {
+        void queryClient.invalidateQueries({
+          queryKey: ["admin", currentUser?.id, "allowed-emails"],
+        });
+      }
+      handleAdminRequired(error);
     },
   });
   const deleteEmailMutation = useMutation({
@@ -538,17 +696,8 @@ export function AdminSettingsPanel() {
       action,
     }: {
       user: AdminUser;
-      action: "block" | "unblock" | "term";
+      action: "block" | "unblock";
     }) => {
-      if (action === "term") {
-        const value = termUnit === "UNLIMITED" ? undefined : Number(termValue);
-        return updateAdminUserAccessRequest({
-          accessToken: accessToken!,
-          userId: user.id,
-          unit: termUnit,
-          value,
-        });
-      }
       return setAdminUserBlockedRequest({
         accessToken: accessToken!,
         userId: user.id,
@@ -635,13 +784,27 @@ export function AdminSettingsPanel() {
 
   function openAction(
     user: AdminUser,
-    action: NonNullable<typeof dialogAction>,
+    action: "sessions" | "block" | "unblock",
   ) {
     if (userMutationPendingRef.current || isUserAccessMutationPending) return;
 
+    userMutation.reset();
+    setSelectedAllowedEmail(null);
     setSelectedUser(user);
     setDialogAction(action);
     setTermError("");
+  }
+
+  function openAllowedEmailTerm(item: AllowedEmail) {
+    if (!item.accessTerm || allowedEmailAccessMutation.isPending) return;
+
+    allowedEmailAccessMutation.reset();
+    setSelectedUser(null);
+    setSelectedAllowedEmail(item);
+    setTermUnit(item.accessTerm.unit);
+    setTermValue(String(item.accessTerm.value ?? ""));
+    setTermError("");
+    setDialogAction("email-term");
   }
 
   function renderUserActions(user: AdminUser) {
@@ -664,9 +827,6 @@ export function AdminSettingsPanel() {
           <DropdownMenuItem onClick={() => openAction(user, "sessions")}>
             View sessions
           </DropdownMenuItem>
-          <DropdownMenuItem onClick={() => openAction(user, "term")}>
-            Set access term
-          </DropdownMenuItem>
           {user.blockedAt ? (
             <DropdownMenuItem onClick={() => openAction(user, "unblock")}>
               Unblock user
@@ -684,14 +844,59 @@ export function AdminSettingsPanel() {
     );
   }
 
-  function saveTerm() {
-    if (
-      !selectedUser ||
-      userMutationPendingRef.current ||
-      isUserAccessMutationPending
-    ) {
-      return;
-    }
+  function renderAllowedEmailActions(item: AllowedEmail) {
+    if (item.email.trim().toLowerCase() === protectedAdminEmail) return null;
+
+    return (
+      <DropdownMenu>
+        <DropdownMenuTrigger
+          render={
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              className="text-muted-foreground"
+              aria-label={`Open actions for ${item.email}`}
+              disabled={
+                addEmailMutation.isPending ||
+                deleteEmailMutation.isPending ||
+                allowedEmailAccessMutation.isPending ||
+                isUserAccessMutationPending
+              }
+            />
+          }
+        >
+          <MoreHorizontalIcon className="size-4" />
+        </DropdownMenuTrigger>
+        <DropdownMenuContent
+          align="end"
+          sideOffset={8}
+          className="min-w-44 rounded-xl"
+        >
+          {item.accessTerm ? (
+            <DropdownMenuItem onClick={() => openAllowedEmailTerm(item)}>
+              <ClockIcon className="size-4" />
+              Set access duration
+            </DropdownMenuItem>
+          ) : null}
+          <DropdownMenuItem
+            variant="destructive"
+            className="data-[highlighted]:text-destructive data-[highlighted]:*:[svg]:text-destructive hover:*:[svg]:text-destructive focus:*:[svg]:text-destructive"
+            onClick={() => {
+              deleteEmailMutation.reset();
+              setEmailToDelete(item);
+            }}
+          >
+            <Trash2Icon className="size-4" />
+            Delete
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+    );
+  }
+
+  function saveAllowedEmailTerm() {
+    if (!selectedAllowedEmail || allowedEmailAccessMutation.isPending) return;
+
     if (termUnit !== "UNLIMITED") {
       const result = accessTermValueSchema.safeParse(Number(termValue));
       if (!result.success) {
@@ -701,14 +906,33 @@ export function AdminSettingsPanel() {
         return;
       }
     }
-    userMutationPendingRef.current = true;
-    setIsUserMutationLocked(true);
-    userMutation.mutate({ user: selectedUser, action: "term" });
+
+    const accessTerm = createAccessTermInput(termUnit, termValue);
+    if (!accessTerm) return;
+
+    allowedEmailAccessMutation.mutate({
+      emailId: selectedAllowedEmail.id,
+      accessTerm,
+    });
   }
 
   const pending =
     policyQuery.isPending || emailsQuery.isPending || usersQuery.isPending;
   const userItems = usersQuery.data?.items ?? [];
+  const showAllowedEmailSkeleton =
+    emailsQuery.isFetching &&
+    (emailsQuery.isPending || emailsQuery.isPlaceholderData);
+  const showUserSkeleton =
+    usersQuery.isFetching &&
+    (usersQuery.isPending || usersQuery.isPlaceholderData);
+  const allowedEmailSkeletonCount = Math.max(
+    1,
+    Math.min(emailsQuery.data?.items.length || 3, 5),
+  );
+  const userSkeletonCount = Math.max(
+    1,
+    Math.min(usersQuery.data?.items.length || 3, 5),
+  );
 
   return (
     <div className="space-y-8">
@@ -758,7 +982,7 @@ export function AdminSettingsPanel() {
             >
               <SelectTrigger
                 id="registration-mode"
-                className="data-[size=default]:h-11 min-w-52 rounded-lg border-border/70 bg-background px-3 text-sm shadow-sm shadow-black/[0.02]"
+                className="data-[size=default]:h-10 min-w-52 rounded-lg border-border/70 bg-background px-3 text-sm shadow-sm shadow-black/[0.02]"
               >
                 <SelectValue>
                   {mode === "OPEN" ? "Open" : "Restricted"}
@@ -780,7 +1004,7 @@ export function AdminSettingsPanel() {
             </Select>
           </div>
           <Button
-            className="w-24 justify-center"
+            className="h-10 justify-center md:self-end"
             disabled={
               !queryEnabled ||
               policyMutation.isPending ||
@@ -789,7 +1013,7 @@ export function AdminSettingsPanel() {
             }
             onClick={() => policyMutation.mutate(mode)}
           >
-            {policyMutation.isPending ? "Saving..." : "Save policy"}
+            Save policy
           </Button>
           <p
             className="h-4 w-52 shrink-0 whitespace-nowrap text-xs text-muted-foreground"
@@ -812,7 +1036,7 @@ export function AdminSettingsPanel() {
         description="In Restricted mode, these email addresses can register. Removing one does not affect existing accounts."
       >
         <form
-          className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_auto] sm:gap-x-3"
+          className="grid gap-4 md:grid-cols-2 xl:grid-cols-[minmax(0,1fr)_minmax(11rem,0.45fr)_minmax(10rem,0.35fr)_auto] xl:items-end"
           onSubmit={(event) => {
             event.preventDefault();
             const normalized = email.trim().toLowerCase();
@@ -830,36 +1054,114 @@ export function AdminSettingsPanel() {
               );
               return;
             }
-            addEmailMutation.mutate(result.data);
+            const accessTerm = createAccessTermInput(newTermUnit, newTermValue);
+            if (!accessTerm) {
+              const durationResult = accessTermValueSchema.safeParse(
+                Number(newTermValue),
+              );
+              setNewTermError(
+                durationResult.success
+                  ? "Choose a valid access duration."
+                  : (durationResult.error.issues[0]?.message ??
+                      "Enter a valid duration."),
+              );
+              return;
+            }
+            addEmailMutation.mutate({
+              email: result.data,
+              accessTerm,
+            });
           }}
         >
-          <Label
-            htmlFor="allowed-email"
-            className="sm:col-start-1 sm:row-start-1"
-          >
-            Email address
-          </Label>
-          <Input
-            id="allowed-email"
-            type="email"
-            value={email}
-            className="h-12 rounded-xl text-base sm:col-start-1 sm:row-start-2"
-            onChange={(event) => {
-              setEmail(event.target.value);
-              setEmailError("");
-            }}
-          />
+          <div className="grid gap-2 md:col-span-2 xl:col-span-1">
+            <Label htmlFor="allowed-email">Email address</Label>
+            <Input
+              id="allowed-email"
+              type="email"
+              value={email}
+              className="h-10 rounded-lg"
+              aria-invalid={Boolean(emailError)}
+              disabled={addEmailMutation.isPending}
+              onChange={(event) => {
+                setEmail(event.target.value);
+                setEmailError("");
+              }}
+            />
+          </div>
+          <div className="grid gap-2">
+            <Label htmlFor="new-access-unit">Access duration</Label>
+            <Select
+              value={newTermUnit}
+              disabled={addEmailMutation.isPending}
+              onValueChange={(value) => {
+                setNewTermUnit(value as AccessTermUnit);
+                setNewTermError("");
+              }}
+            >
+              <SelectTrigger
+                id="new-access-unit"
+                className="data-[size=default]:h-10 min-w-52 rounded-lg border-border/70 bg-background px-3 text-sm shadow-sm shadow-black/[0.02]"
+              >
+                <SelectValue>
+                  {newTermUnit === "UNLIMITED"
+                    ? "Unlimited"
+                    : newTermUnit === "DAYS"
+                      ? "Days"
+                      : "Months"}
+                </SelectValue>
+              </SelectTrigger>
+              <SelectContent
+                side="bottom"
+                align="start"
+                alignItemWithTrigger={false}
+                className="min-w-52 rounded-lg border border-border/70 p-1 shadow-md"
+              >
+                <SelectItem value="UNLIMITED" className="h-10 rounded-md px-3">
+                  Unlimited
+                </SelectItem>
+                <SelectItem value="DAYS" className="h-10 rounded-md px-3">
+                  Days
+                </SelectItem>
+                <SelectItem value="MONTHS" className="h-10 rounded-md px-3">
+                  Months
+                </SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+          {newTermUnit !== "UNLIMITED" ? (
+            <div className="grid gap-2">
+              <Label htmlFor="new-access-value">
+                Number of {newTermUnit.toLowerCase()}
+              </Label>
+              <Input
+                id="new-access-value"
+                type="number"
+                min="1"
+                step="1"
+                value={newTermValue}
+                className="h-10 rounded-lg"
+                aria-invalid={Boolean(newTermError)}
+                disabled={addEmailMutation.isPending}
+                onChange={(event) => {
+                  setNewTermValue(event.target.value);
+                  setNewTermError("");
+                }}
+              />
+            </div>
+          ) : (
+            <div className="hidden xl:block" aria-hidden="true" />
+          )}
           <Button
             type="submit"
-            className="sm:col-start-2 sm:row-start-2 sm:self-center"
+            className="h-10 justify-center md:self-end"
             disabled={!queryEnabled || addEmailMutation.isPending}
           >
             {addEmailMutation.isPending ? "Adding..." : "Add email"}
           </Button>
         </form>
-        {emailError ? (
+        {emailError || newTermError ? (
           <AuthInlineMessage variant="error" title="Email was not added">
-            {emailError}
+            {emailError || newTermError}
           </AuthInlineMessage>
         ) : null}
         {emailsQuery.isError ? (
@@ -877,66 +1179,176 @@ export function AdminSettingsPanel() {
             </div>
           </AuthInlineMessage>
         ) : null}
-        <div className="overflow-hidden rounded-2xl border border-border/80">
+        {hasLegacyAllowedEmailResponse ? (
+          <AuthInlineMessage
+            variant="info"
+            title="Access duration details unavailable"
+          >
+            The backend is returning the older Allowed emails response. Update
+            its API to view and change access durations. Existing email entries
+            can still be removed.
+          </AuthInlineMessage>
+        ) : null}
+        <div className="space-y-3 xl:hidden">
+          {showAllowedEmailSkeleton
+            ? Array.from({ length: allowedEmailSkeletonCount }, (_, index) => (
+                <article
+                  key={`allowed-email-skeleton-${index}`}
+                  aria-hidden="true"
+                  className="space-y-4 rounded-xl border border-border/80 p-4"
+                >
+                  <div className="flex items-center justify-between gap-3">
+                    <Skeleton className="h-5 w-2/3" />
+                    <Skeleton className="size-8 rounded-full" />
+                  </div>
+                  <div className="grid grid-cols-2 gap-4">
+                    <div className="space-y-2">
+                      <Skeleton className="h-3 w-12" />
+                      <Skeleton className="h-5 w-16 rounded-full" />
+                    </div>
+                    <div className="space-y-2">
+                      <Skeleton className="h-3 w-12" />
+                      <Skeleton className="h-4 w-24" />
+                    </div>
+                    <div className="space-y-2">
+                      <Skeleton className="h-3 w-10" />
+                      <Skeleton className="h-4 w-24" />
+                    </div>
+                  </div>
+                </article>
+              ))
+            : visibleAllowedEmailItems.map((item) => (
+                <article
+                  key={item.id}
+                  className="min-w-0 overflow-hidden rounded-xl border border-border/80 p-4"
+                >
+                  <div className="flex min-w-0 items-start justify-between gap-3">
+                    <p className="min-w-0 break-all font-medium">
+                      {item.email}
+                    </p>
+                    <div className="shrink-0">
+                      {renderAllowedEmailActions(item)}
+                    </div>
+                  </div>
+                  <dl className="mt-4 grid min-w-0 grid-cols-2 gap-x-4 gap-y-3 text-sm">
+                    <div className="min-w-0">
+                      <dt className="text-xs text-muted-foreground">Access</dt>
+                      <dd className="mt-1">
+                        <AllowedEmailAccessBadge item={item} />
+                      </dd>
+                    </div>
+                    <div className="min-w-0">
+                      <dt className="text-xs text-muted-foreground">Expires</dt>
+                      <dd
+                        className="mt-1 break-words text-muted-foreground"
+                        title={
+                          item.accessTerm?.state === "APPLIED" && item.user
+                            ? formatDate(item.user.accessExpiresAt)
+                            : undefined
+                        }
+                      >
+                        <AllowedEmailExpires item={item} />
+                      </dd>
+                    </div>
+                    <div className="min-w-0">
+                      <dt className="text-xs text-muted-foreground">Added</dt>
+                      <dd className="mt-1 text-muted-foreground">
+                        <DateTimeDisplay value={item.createdAt} />
+                      </dd>
+                    </div>
+                  </dl>
+                </article>
+              ))}
+          {!showAllowedEmailSkeleton &&
+          !emailsQuery.isError &&
+          !visibleAllowedEmailItems.length ? (
+            <p className="rounded-xl border border-border/80 py-8 text-center text-sm text-muted-foreground">
+              No allowed emails found.
+            </p>
+          ) : null}
+        </div>
+        <div className="hidden overflow-hidden rounded-2xl border border-border/80 xl:block">
           <Table className="table-fixed w-full">
             <TableHeader className="bg-muted/35">
               <TableRow className="hover:bg-transparent">
-                <TableHead className="h-12 w-[52%] px-3 sm:px-5">
+                <TableHead className="h-12 w-[27%] px-3 sm:px-5">
                   Email
                 </TableHead>
-                <TableHead className="w-[32%] px-2 sm:px-4">Added</TableHead>
-                <TableHead className="w-[16%] px-1 sm:px-2" />
+                <TableHead className="w-[15%] px-2 sm:px-3">Access</TableHead>
+                <TableHead className="w-[24%] px-2 sm:px-3">Expires</TableHead>
+                <TableHead className="w-[25%] px-2 sm:px-3">Added</TableHead>
+                <TableHead className="w-[9%] px-1 sm:px-2" />
               </TableRow>
             </TableHeader>
             <TableBody>
-              {visibleAllowedEmailItems.map((item) => (
-                <TableRow key={item.id}>
-                  <TableCell className="truncate px-5 py-4 font-medium">
-                    {item.email}
-                  </TableCell>
-                  <TableCell
-                    className="px-2 text-muted-foreground sm:px-4"
-                    title={formatDate(item.createdAt)}
-                  >
-                    <DateTimeDisplay value={item.createdAt} />
-                  </TableCell>
-                  <TableCell className="px-1 text-center sm:px-2">
-                    <DropdownMenu>
-                      <DropdownMenuTrigger
-                        render={
-                          <Button
-                            variant="ghost"
-                            size="icon-sm"
-                            className="text-muted-foreground"
-                            aria-label={`Open actions for ${item.email}`}
-                            disabled={deleteEmailMutation.isPending}
-                          />
+              {showAllowedEmailSkeleton
+                ? Array.from(
+                    { length: allowedEmailSkeletonCount },
+                    (_, index) => (
+                      <TableRow
+                        key={`allowed-email-skeleton-${index}`}
+                        aria-hidden="true"
+                        className="hover:bg-transparent"
+                      >
+                        <TableCell className="px-3 py-4 sm:px-5">
+                          <Skeleton className="h-4 w-3/4" />
+                        </TableCell>
+                        <TableCell className="px-2 py-4 sm:px-3">
+                          <Skeleton className="h-5 w-16 rounded-full" />
+                        </TableCell>
+                        <TableCell className="px-2 py-4 sm:px-3">
+                          <div className="space-y-1">
+                            <Skeleton className="h-4 w-24" />
+                            <Skeleton className="h-3 w-14" />
+                          </div>
+                        </TableCell>
+                        <TableCell className="px-2 py-4 sm:px-3">
+                          <div className="space-y-1">
+                            <Skeleton className="h-4 w-24" />
+                            <Skeleton className="h-3 w-14" />
+                          </div>
+                        </TableCell>
+                        <TableCell className="px-1 py-4 sm:px-2">
+                          <Skeleton className="mx-auto size-8 rounded-full" />
+                        </TableCell>
+                      </TableRow>
+                    ),
+                  )
+                : visibleAllowedEmailItems.map((item) => (
+                    <TableRow key={item.id}>
+                      <TableCell className="truncate px-3 py-4 font-medium sm:px-5">
+                        {item.email}
+                      </TableCell>
+                      <TableCell className="px-2 py-4 sm:px-3">
+                        <AllowedEmailAccessBadge item={item} />
+                      </TableCell>
+                      <TableCell
+                        className="min-w-0 px-2 py-4 text-muted-foreground sm:px-3"
+                        title={
+                          item.accessTerm?.state === "APPLIED" && item.user
+                            ? formatDate(item.user.accessExpiresAt)
+                            : undefined
                         }
                       >
-                        <MoreHorizontalIcon className="size-4" />
-                      </DropdownMenuTrigger>
-                      <DropdownMenuContent
-                        align="end"
-                        sideOffset={8}
-                        className="min-w-36 rounded-xl"
+                        <AllowedEmailExpires item={item} />
+                      </TableCell>
+                      <TableCell
+                        className="min-w-0 px-2 py-4 text-muted-foreground sm:px-3"
+                        title={formatDate(item.createdAt)}
                       >
-                        <DropdownMenuItem
-                          variant="destructive"
-                          className="data-[highlighted]:text-destructive data-[highlighted]:*:[svg]:text-destructive hover:*:[svg]:text-destructive focus:*:[svg]:text-destructive"
-                          onClick={() => setEmailToDelete(item)}
-                        >
-                          <Trash2Icon className="size-4" />
-                          Delete
-                        </DropdownMenuItem>
-                      </DropdownMenuContent>
-                    </DropdownMenu>
-                  </TableCell>
-                </TableRow>
-              ))}
-              {!emailsQuery.isPending && !visibleAllowedEmailItems.length ? (
+                        <DateTimeDisplay value={item.createdAt} />
+                      </TableCell>
+                      <TableCell className="px-1 py-4 text-center sm:px-2">
+                        {renderAllowedEmailActions(item)}
+                      </TableCell>
+                    </TableRow>
+                  ))}
+              {!showAllowedEmailSkeleton &&
+              !emailsQuery.isError &&
+              !visibleAllowedEmailItems.length ? (
                 <TableRow>
                   <TableCell
-                    colSpan={3}
+                    colSpan={5}
                     className="px-5 py-8 text-center text-muted-foreground"
                   >
                     No allowed emails found.
@@ -968,7 +1380,7 @@ export function AdminSettingsPanel() {
 
       <Section
         title="Users"
-        description="Search accounts, view session details, set access duration, and block or unblock users."
+        description="Search accounts, view session details, and block or unblock users."
       >
         {usersNotice ? (
           <AuthInlineMessage variant="info" title="User list updated">
@@ -976,10 +1388,10 @@ export function AdminSettingsPanel() {
           </AuthInlineMessage>
         ) : null}
         <div className="relative w-full">
-          <SearchIcon className="absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
+          <SearchIcon className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
           <Input
             aria-label="Search users"
-            className="h-12 w-full rounded-xl pl-9 text-base"
+            className="h-10 w-full rounded-lg pl-9"
             value={searchInput}
             maxLength={100}
             onChange={(event) => setSearchInput(event.target.value)}
@@ -1002,71 +1414,114 @@ export function AdminSettingsPanel() {
           </AuthInlineMessage>
         ) : null}
         <div className="space-y-3 xl:hidden">
-          {userItems.map((user) => {
-            const activeSession = user.sessions.find(
-              (session) => session.isActive,
-            );
-            const device = activeSession?.device.trim() || "Unknown device";
-            const location = activeSession?.location?.trim() || "—";
+          {showUserSkeleton
+            ? Array.from({ length: userSkeletonCount }, (_, index) => (
+                <article
+                  key={`user-skeleton-${index}`}
+                  aria-hidden="true"
+                  className="space-y-4 rounded-xl border border-border/80 p-4"
+                >
+                  <div className="space-y-2">
+                    <Skeleton className="h-5 w-1/2" />
+                    <Skeleton className="h-3.5 w-2/3" />
+                  </div>
+                  <div className="grid grid-cols-2 gap-4">
+                    <div className="col-span-2 space-y-2">
+                      <Skeleton className="h-3 w-12" />
+                      <Skeleton className="h-4 w-3/4" />
+                    </div>
+                    {Array.from({ length: 4 }, (_, fieldIndex) => (
+                      <div
+                        key={`user-skeleton-field-${fieldIndex}`}
+                        className="space-y-2"
+                      >
+                        <Skeleton className="h-3 w-12" />
+                        <Skeleton className="h-4 w-16" />
+                      </div>
+                    ))}
+                  </div>
+                </article>
+              ))
+            : userItems.map((user) => {
+                const activeSession = user.sessions.find(
+                  (session) => session.isActive,
+                );
+                const device = activeSession?.device.trim() || "Unknown device";
+                const location = activeSession?.location?.trim() || "—";
 
-            return (
-              <article
-                key={user.id}
-                className="rounded-xl border border-border/80 p-4"
-              >
-                <div className="flex min-w-0 items-start justify-between gap-3">
-                  <div className="min-w-0">
-                    <p className="break-words font-medium">
-                      {user.firstName} {user.lastName}
-                    </p>
-                    <p className="break-all text-xs text-muted-foreground">
-                      {user.email}
-                    </p>
-                  </div>
-                  <div className="shrink-0">{renderUserActions(user)}</div>
-                </div>
-                <dl className="mt-4 grid grid-cols-2 gap-x-4 gap-y-3 text-sm">
-                  <div className="col-span-2 min-w-0">
-                    <dt className="text-xs text-muted-foreground">Device</dt>
-                    <dd className="mt-1 flex min-w-0 items-center gap-2">
-                      <LaptopIcon className="size-4 shrink-0 text-sidebar-primary" />
-                      <span className="min-w-0 break-words font-medium">
-                        {device}
-                      </span>
-                      {activeSession ? (
-                        <span className="shrink-0 rounded-full bg-sidebar-primary/10 px-2 py-0.5 text-xs font-medium text-sidebar-primary">
-                          Active
-                        </span>
-                      ) : null}
-                    </dd>
-                  </div>
-                  <div className="min-w-0">
-                    <dt className="text-xs text-muted-foreground">Location</dt>
-                    <dd className="mt-1 break-words" title={location}>
-                      {location}
-                    </dd>
-                  </div>
-                  <div>
-                    <dt className="text-xs text-muted-foreground">Access</dt>
-                    <dd className="mt-1">
-                      <UserAccessBadge blocked={Boolean(user.blockedAt)} />
-                    </dd>
-                  </div>
-                  <div>
-                    <dt className="text-xs text-muted-foreground">Sessions</dt>
-                    <dd className="mt-1">{user.sessions.length}</dd>
-                  </div>
-                  <div className="min-w-0">
-                    <dt className="text-xs text-muted-foreground">Expires</dt>
-                    <dd className="mt-1">
-                      <DateTimeDisplay value={user.accessExpiresAt} />
-                    </dd>
-                  </div>
-                </dl>
-              </article>
-            );
-          })}
-          {!usersQuery.isPending && !userItems.length ? (
+                return (
+                  <article
+                    key={user.id}
+                    className="rounded-xl border border-border/80 p-4"
+                  >
+                    <div className="flex min-w-0 items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <p className="break-words font-medium">
+                          {user.firstName} {user.lastName}
+                        </p>
+                        <p className="break-all text-xs text-muted-foreground">
+                          {user.email}
+                        </p>
+                      </div>
+                      <div className="shrink-0">{renderUserActions(user)}</div>
+                    </div>
+                    <dl className="mt-4 grid grid-cols-2 gap-x-4 gap-y-3 text-sm">
+                      <div className="col-span-2 min-w-0">
+                        <dt className="text-xs text-muted-foreground">
+                          Device
+                        </dt>
+                        <dd className="mt-1 flex min-w-0 items-center gap-2">
+                          <LaptopIcon className="size-4 shrink-0 text-sidebar-primary" />
+                          <span className="min-w-0 break-words font-medium">
+                            {device}
+                          </span>
+                          {activeSession ? (
+                            <span className="shrink-0 rounded-full bg-sidebar-primary/10 px-2 py-0.5 text-xs font-medium text-sidebar-primary">
+                              Active
+                            </span>
+                          ) : null}
+                        </dd>
+                      </div>
+                      <div className="min-w-0">
+                        <dt className="text-xs text-muted-foreground">
+                          Location
+                        </dt>
+                        <dd className="mt-1 break-words" title={location}>
+                          {location}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt className="text-xs text-muted-foreground">
+                          Access
+                        </dt>
+                        <dd className="mt-1 text-muted-foreground">
+                          <UserAccessBadge
+                            status={getVisibleAccessStatus(
+                              user.accessStatus,
+                              user.blockedAt,
+                            )}
+                          />
+                        </dd>
+                      </div>
+                      <div>
+                        <dt className="text-xs text-muted-foreground">
+                          Sessions
+                        </dt>
+                        <dd className="mt-1">{user.sessions.length}</dd>
+                      </div>
+                      <div className="min-w-0">
+                        <dt className="text-xs text-muted-foreground">
+                          Expires
+                        </dt>
+                        <dd className="mt-1">
+                          <DateTimeDisplay value={user.accessExpiresAt} />
+                        </dd>
+                      </div>
+                    </dl>
+                  </article>
+                );
+              })}
+          {!showUserSkeleton && !usersQuery.isError && !userItems.length ? (
             <p className="rounded-xl border border-border/80 py-8 text-center text-sm text-muted-foreground">
               No users found.
             </p>
@@ -1098,71 +1553,114 @@ export function AdminSettingsPanel() {
               </TableRow>
             </TableHeader>
             <TableBody>
-              {userItems.map((user) => {
-                const activeSession = user.sessions.find(
-                  (session) => session.isActive,
-                );
-
-                return (
-                  <TableRow key={user.id} className="hover:bg-transparent">
-                    <TableCell className="px-4 py-5">
-                      <div className="truncate font-medium">
-                        {user.firstName} {user.lastName}
-                      </div>
-                      <div className="truncate text-xs text-muted-foreground">
-                        {user.email}
-                      </div>
-                    </TableCell>
-                    <TableCell className="px-4 py-5">
-                      {activeSession ? (
-                        <div className="flex min-w-0 items-center gap-3">
-                          <div className="flex size-10 shrink-0 items-center justify-center rounded-full bg-sidebar-primary/10 text-sidebar-primary">
-                            <LaptopIcon className="size-4" />
-                          </div>
-                          <span
-                            className="min-w-0 truncate font-medium"
-                            title={
-                              activeSession.device.trim() || "Unknown device"
-                            }
-                          >
-                            {activeSession.device.trim() || "Unknown device"}
-                          </span>
-                          <span className="shrink-0 rounded-full bg-sidebar-primary/10 px-2.5 py-0.5 text-xs font-medium text-sidebar-primary">
-                            Active
-                          </span>
+              {showUserSkeleton
+                ? Array.from({ length: userSkeletonCount }, (_, index) => (
+                    <TableRow
+                      key={`user-skeleton-${index}`}
+                      aria-hidden="true"
+                      className="hover:bg-transparent"
+                    >
+                      <TableCell className="px-4 py-5">
+                        <div className="space-y-2">
+                          <Skeleton className="h-4 w-2/3" />
+                          <Skeleton className="h-3 w-1/2" />
                         </div>
-                      ) : (
-                        <span className="text-muted-foreground">—</span>
-                      )}
-                    </TableCell>
-                    <TableCell
-                      className="truncate px-4 py-5 text-muted-foreground"
-                      title={activeSession?.location?.trim() || "—"}
-                    >
-                      {activeSession?.location?.trim() || "—"}
-                    </TableCell>
-                    <TableCell className="px-2 py-5">
-                      <UserAccessBadge blocked={Boolean(user.blockedAt)} />
-                    </TableCell>
-                    <TableCell
-                      className="px-3 py-5 text-muted-foreground"
-                      title={formatDate(user.accessExpiresAt)}
-                    >
-                      <DateTimeDisplay value={user.accessExpiresAt} />
-                    </TableCell>
-                    <TableCell className="px-2 py-5">
-                      {user.sessions.length}
-                    </TableCell>
-                    <TableCell className="px-2 py-5 text-center">
-                      {renderUserActions(user)}
-                    </TableCell>
-                  </TableRow>
-                );
-              })}
-              {!usersQuery.isPending && !userItems.length ? (
+                      </TableCell>
+                      <TableCell className="px-4 py-5">
+                        <Skeleton className="h-4 w-3/4" />
+                      </TableCell>
+                      <TableCell className="px-4 py-5">
+                        <Skeleton className="h-4 w-2/3" />
+                      </TableCell>
+                      <TableCell className="px-2 py-5">
+                        <Skeleton className="h-5 w-16 rounded-full" />
+                      </TableCell>
+                      <TableCell className="px-3 py-5">
+                        <div className="space-y-1">
+                          <Skeleton className="h-4 w-24" />
+                          <Skeleton className="h-3 w-14" />
+                        </div>
+                      </TableCell>
+                      <TableCell className="px-2 py-5">
+                        <Skeleton className="h-4 w-6" />
+                      </TableCell>
+                      <TableCell className="px-2 py-5">
+                        <Skeleton className="mx-auto size-8 rounded-full" />
+                      </TableCell>
+                    </TableRow>
+                  ))
+                : userItems.map((user) => {
+                    const activeSession = user.sessions.find(
+                      (session) => session.isActive,
+                    );
+
+                    return (
+                      <TableRow key={user.id} className="hover:bg-transparent">
+                        <TableCell className="px-4 py-5">
+                          <div className="truncate font-medium">
+                            {user.firstName} {user.lastName}
+                          </div>
+                          <div className="truncate text-xs text-muted-foreground">
+                            {user.email}
+                          </div>
+                        </TableCell>
+                        <TableCell className="px-4 py-5">
+                          {activeSession ? (
+                            <div className="flex min-w-0 items-center gap-3">
+                              <div className="flex size-10 shrink-0 items-center justify-center rounded-full bg-sidebar-primary/10 text-sidebar-primary">
+                                <LaptopIcon className="size-4" />
+                              </div>
+                              <span
+                                className="min-w-0 truncate font-medium"
+                                title={
+                                  activeSession.device.trim() ||
+                                  "Unknown device"
+                                }
+                              >
+                                {activeSession.device.trim() ||
+                                  "Unknown device"}
+                              </span>
+                              <span className="shrink-0 rounded-full bg-sidebar-primary/10 px-2.5 py-0.5 text-xs font-medium text-sidebar-primary">
+                                Active
+                              </span>
+                            </div>
+                          ) : (
+                            <span className="text-muted-foreground">—</span>
+                          )}
+                        </TableCell>
+                        <TableCell
+                          className="truncate px-4 py-5 text-muted-foreground"
+                          title={activeSession?.location?.trim() || "—"}
+                        >
+                          {activeSession?.location?.trim() || "—"}
+                        </TableCell>
+                        <TableCell className="px-2 py-5">
+                          <UserAccessBadge
+                            status={getVisibleAccessStatus(
+                              user.accessStatus,
+                              user.blockedAt,
+                            )}
+                          />
+                        </TableCell>
+                        <TableCell
+                          className="px-3 py-5 text-muted-foreground"
+                          title={formatDate(user.accessExpiresAt)}
+                        >
+                          <DateTimeDisplay value={user.accessExpiresAt} />
+                        </TableCell>
+                        <TableCell className="px-2 py-5">
+                          {user.sessions.length}
+                        </TableCell>
+                        <TableCell className="px-2 py-5 text-center">
+                          {renderUserActions(user)}
+                        </TableCell>
+                      </TableRow>
+                    );
+                  })}
+              {!showUserSkeleton && !usersQuery.isError && !userItems.length ? (
                 <TableRow>
                   <TableCell
-                    colSpan={6}
+                    colSpan={7}
                     className="px-5 py-8 text-center text-muted-foreground"
                   >
                     No users found.
@@ -1189,10 +1687,16 @@ export function AdminSettingsPanel() {
         open={Boolean(dialogAction)}
         onOpenChange={(open) => {
           if (!open) {
-            if (userMutationPendingRef.current || isUserAccessMutationPending)
+            if (
+              userMutationPendingRef.current ||
+              isUserAccessMutationPending ||
+              allowedEmailAccessMutation.isPending
+            ) {
               return;
+            }
             setDialogAction(null);
             setSelectedUser(null);
+            setSelectedAllowedEmail(null);
           }
         }}
       >
@@ -1201,16 +1705,18 @@ export function AdminSettingsPanel() {
             <DialogTitle>
               {dialogAction === "sessions"
                 ? "Active sessions"
-                : dialogAction === "term"
-                  ? "Set access term"
+                : dialogAction === "email-term"
+                  ? "Set access duration"
                   : dialogAction === "block"
                     ? "Block user"
                     : "Unblock user"}
             </DialogTitle>
             <DialogDescription>
-              {selectedUser
-                ? `${selectedUser.firstName} ${selectedUser.lastName} · ${selectedUser.email}`
-                : "Manage user access."}
+              {selectedAllowedEmail
+                ? selectedAllowedEmail.email
+                : selectedUser
+                  ? `${selectedUser.firstName} ${selectedUser.lastName} · ${selectedUser.email}`
+                  : "Manage user access."}
             </DialogDescription>
           </DialogHeader>
           {dialogAction === "sessions" && selectedUser ? (
@@ -1226,17 +1732,22 @@ export function AdminSettingsPanel() {
               )}
             </div>
           ) : null}
-          {dialogAction === "term" ? (
+          {dialogAction === "email-term" && selectedAllowedEmail?.accessTerm ? (
             <div className="space-y-4">
               <div className="grid gap-2">
-                <Label htmlFor="access-unit">Access duration</Label>
+                <Label htmlFor="allowed-access-unit">Access duration</Label>
                 <Select
                   value={termUnit}
-                  onValueChange={(value) =>
-                    setTermUnit(value as AccessTermUnit)
-                  }
+                  disabled={allowedEmailAccessMutation.isPending}
+                  onValueChange={(value) => {
+                    setTermUnit(value as AccessTermUnit);
+                    setTermError("");
+                  }}
                 >
-                  <SelectTrigger id="access-unit">
+                  <SelectTrigger
+                    id="allowed-access-unit"
+                    className="data-[size=default]:h-10 min-w-52 rounded-lg border-border/70 bg-background px-3 text-sm shadow-sm shadow-black/[0.02]"
+                  >
                     <SelectValue>
                       {termUnit === "UNLIMITED"
                         ? "Unlimited"
@@ -1245,31 +1756,53 @@ export function AdminSettingsPanel() {
                           : "Months"}
                     </SelectValue>
                   </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="DAYS">Days</SelectItem>
-                    <SelectItem value="MONTHS">Months</SelectItem>
-                    <SelectItem value="UNLIMITED">Unlimited</SelectItem>
+                  <SelectContent
+                    side="bottom"
+                    align="start"
+                    alignItemWithTrigger={false}
+                    className="min-w-52 rounded-lg border border-border/70 p-1 shadow-md"
+                  >
+                    <SelectItem value="DAYS" className="h-10 rounded-md px-3">
+                      Days
+                    </SelectItem>
+                    <SelectItem value="MONTHS" className="h-10 rounded-md px-3">
+                      Months
+                    </SelectItem>
+                    <SelectItem
+                      value="UNLIMITED"
+                      className="h-10 rounded-md px-3"
+                    >
+                      Unlimited
+                    </SelectItem>
                   </SelectContent>
                 </Select>
               </div>
               {termUnit !== "UNLIMITED" ? (
                 <div className="grid gap-2">
-                  <Label htmlFor="term-value">
+                  <Label htmlFor="allowed-term-value">
                     Number of {termUnit.toLowerCase()}
                   </Label>
                   <Input
-                    id="term-value"
+                    id="allowed-term-value"
                     type="number"
                     min="1"
                     step="1"
                     value={termValue}
-                    onChange={(event) => setTermValue(event.target.value)}
+                    className="h-10 rounded-lg"
+                    aria-invalid={Boolean(termError)}
+                    disabled={allowedEmailAccessMutation.isPending}
+                    onChange={(event) => {
+                      setTermValue(event.target.value);
+                      setTermError("");
+                    }}
                   />
                 </div>
               ) : null}
               <p className="text-sm text-muted-foreground">
-                The new duration starts when the server saves it. Changing the
-                duration does not unblock a blocked account.
+                {selectedAllowedEmail.accessTerm.state === "PENDING" ||
+                !selectedAllowedEmail.user
+                  ? "This duration will begin when the account is confirmed."
+                  : "This updates the linked account immediately. It does not unblock the user."}
               </p>
               {termError ? (
                 <AuthInlineMessage variant="error" title="Invalid duration">
@@ -1290,7 +1823,16 @@ export function AdminSettingsPanel() {
               new session. An expired access term remains expired.
             </p>
           ) : null}
-          {userMutation.isError ? (
+          {allowedEmailAccessMutation.isError &&
+          dialogAction === "email-term" ? (
+            <AuthInlineMessage
+              variant="error"
+              title="Could not update access duration"
+            >
+              {getErrorMessage(allowedEmailAccessMutation.error)}
+            </AuthInlineMessage>
+          ) : null}
+          {userMutation.isError && dialogAction !== "email-term" ? (
             <AuthInlineMessage
               variant="error"
               title="Could not update user access"
@@ -1301,21 +1843,28 @@ export function AdminSettingsPanel() {
           <DialogFooter>
             <Button
               variant="outline"
-              disabled={isUserMutationLocked || isUserAccessMutationPending}
+              disabled={
+                isUserMutationLocked ||
+                isUserAccessMutationPending ||
+                allowedEmailAccessMutation.isPending
+              }
               onClick={() => {
                 if (userMutationPendingRef.current) return;
                 setDialogAction(null);
                 setSelectedUser(null);
+                setSelectedAllowedEmail(null);
               }}
             >
               Close
             </Button>
-            {dialogAction === "term" ? (
+            {dialogAction === "email-term" ? (
               <Button
-                disabled={isUserMutationLocked || isUserAccessMutationPending}
-                onClick={saveTerm}
+                disabled={allowedEmailAccessMutation.isPending}
+                onClick={saveAllowedEmailTerm}
               >
-                {userMutation.isPending ? "Saving..." : "Save term"}
+                {allowedEmailAccessMutation.isPending
+                  ? "Saving..."
+                  : "Save duration"}
               </Button>
             ) : null}
             {dialogAction === "block" || dialogAction === "unblock" ? (

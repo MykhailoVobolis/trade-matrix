@@ -1,6 +1,9 @@
 export type RegistrationMode = "RESTRICTED" | "OPEN";
 export type UserAccessStatus = "BLOCKED" | "EXPIRED" | "ACTIVE" | "UNLIMITED";
 export type AccessTermUnit = "DAYS" | "MONTHS" | "UNLIMITED";
+export type AccessTermInput =
+  { unit: "DAYS" | "MONTHS"; value: number } | { unit: "UNLIMITED" };
+export type AccessTermState = "PENDING" | "APPLIED";
 
 export type RegistrationPolicy = {
   mode: RegistrationMode;
@@ -11,6 +14,19 @@ export type AllowedEmail = {
   id: string;
   email: string;
   createdAt: string;
+  accessTerm?: {
+    state: AccessTermState;
+    unit: AccessTermUnit;
+    value: number | null;
+    appliedAt: string | null;
+  };
+  user?: {
+    id: string;
+    emailVerified: boolean;
+    accessExpiresAt: string | null;
+    blockedAt: string | null;
+    accessStatus: UserAccessStatus;
+  } | null;
 };
 
 export type Paginated<T> = {
