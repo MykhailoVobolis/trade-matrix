@@ -20,12 +20,45 @@ import { useAuthSessionStore } from "@/lib/auth/auth-session-store";
 import { isAuthSessionGenerationCurrent } from "@/lib/auth/auth-session-sync";
 import { signInSchema, type SignInValues } from "@/lib/auth/auth-schemas";
 import { useAuthTwoFactorStore } from "@/lib/auth/auth-two-factor-store";
+import { getOAuthAuthErrorNotice } from "@/lib/auth/auth-error-messages";
+import {
+  consumeGoogleAuthIntent,
+  markGoogleAuthIntent,
+} from "@/lib/auth/google-auth-intent";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
+import { Suspense, useEffect, useRef } from "react";
 import { useForm } from "react-hook-form";
 
 export default function SignInPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="flex min-h-svh items-center justify-center">
+          <LoaderCircleIcon className="size-5 animate-spin text-muted-foreground" />
+        </div>
+      }
+    >
+      <SignInForm />
+    </Suspense>
+  );
+}
+
+function SignInForm() {
   const router = useRouter();
+  const searchParams = useSearchParams();
+  const oauthErrorCode = searchParams.get("error")?.toUpperCase();
+  const hasOAuthError =
+    searchParams.has("error") || searchParams.has("message");
+  const oauthErrorNotice = hasOAuthError
+    ? getOAuthAuthErrorNotice(oauthErrorCode ?? null)
+    : null;
+  const isAuthReady = useAuthSessionStore((state) => state.isAuthReady);
+  const isAuthenticated = useAuthSessionStore((state) => state.isAuthenticated);
+  const restoreSessionFromRefresh = useAuthSessionStore(
+    (state) => state.restoreSessionFromRefresh,
+  );
+  const hasAttemptedSessionRestore = useRef(false);
   const completeSignIn = useAuthSessionStore((state) => state.completeSignIn);
   const clearPendingVerification = useAuthSessionStore(
     (state) => state.clearPendingVerification,
@@ -34,6 +67,7 @@ export default function SignInPage() {
   const accessRestriction = useAuthSessionStore(
     (state) => state.accessRestriction,
   );
+  const accessRestrictionNotice = oauthErrorNotice ?? accessRestriction;
   const startChallenge = useAuthTwoFactorStore((state) => state.startChallenge);
   const clearChallenge = useAuthTwoFactorStore((state) => state.clearChallenge);
   const form = useForm<SignInValues>({
@@ -43,6 +77,20 @@ export default function SignInPage() {
       password: "",
     },
   });
+
+  useEffect(() => {
+    if (!isAuthReady || hasAttemptedSessionRestore.current) {
+      return;
+    }
+
+    hasAttemptedSessionRestore.current = true;
+
+    const hasGoogleAuthIntent = consumeGoogleAuthIntent();
+
+    if (isAuthenticated || hasOAuthError || !hasGoogleAuthIntent) return;
+
+    void restoreSessionFromRefresh();
+  }, [hasOAuthError, isAuthReady, isAuthenticated, restoreSessionFromRefresh]);
 
   const signInMutation = useMutation({
     mutationFn: ({
@@ -93,25 +141,33 @@ export default function SignInPage() {
     );
 
   const handleSubmit = form.handleSubmit((values) => {
+    if (hasOAuthError) {
+      router.replace("/app/sign-in", { scroll: false });
+    }
+
     const authGeneration = beginAuthFlow();
     signInMutation.reset();
-    return signInMutation.mutateAsync({ values, authGeneration });
+    signInMutation.mutate({ values, authGeneration });
   });
 
   return (
-    <PublicAuthRouteGuard>
+    <PublicAuthRouteGuard allowAuthenticated={hasOAuthError}>
       <AuthWithVisualLayout
         title="Welcome back"
         description="Use your work email and password to continue into the private TradeMatrix workspace."
       >
         <AuthFormShell className="border-none bg-transparent shadow-none ring-0">
           <form className="space-y-5" onSubmit={handleSubmit} noValidate>
-            {accessRestriction ? (
+            {accessRestrictionNotice ? (
               <AuthInlineMessage
                 variant="error"
-                title="Account access restricted"
+                title={
+                  "title" in accessRestrictionNotice
+                    ? accessRestrictionNotice.title
+                    : "Account access restricted"
+                }
               >
-                {accessRestriction.message} Contact the administrator for help.
+                {accessRestrictionNotice.message}
               </AuthInlineMessage>
             ) : null}
             {showSignInError ? (
@@ -174,6 +230,7 @@ export default function SignInPage() {
           <AuthDivider />
           <AuthGoogleButton
             nativeButton={false}
+            onClick={markGoogleAuthIntent}
             render={<Link href={getGoogleAuthHref()} />}
           />
           <p className="text-center text-sm text-muted-foreground">

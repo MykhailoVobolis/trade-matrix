@@ -8,9 +8,13 @@ import { useAuthSessionStore } from "@/lib/auth/auth-session-store";
 
 type PublicAuthRouteGuardProps = {
   children: ReactNode;
+  allowAuthenticated?: boolean;
 };
 
-export function PublicAuthRouteGuard({ children }: PublicAuthRouteGuardProps) {
+export function PublicAuthRouteGuard({
+  children,
+  allowAuthenticated = false,
+}: PublicAuthRouteGuardProps) {
   const router = useRouter();
   const isAuthReady = useAuthSessionStore((state) => state.isAuthReady);
   const isAuthenticated = useAuthSessionStore((state) => state.isAuthenticated);
@@ -20,10 +24,10 @@ export function PublicAuthRouteGuard({ children }: PublicAuthRouteGuardProps) {
       return;
     }
 
-    if (isAuthenticated) {
+    if (isAuthenticated && !allowAuthenticated) {
       router.replace("/app");
     }
-  }, [isAuthReady, isAuthenticated, router]);
+  }, [allowAuthenticated, isAuthReady, isAuthenticated, router]);
 
   if (!isAuthReady) {
     return (
@@ -33,7 +37,7 @@ export function PublicAuthRouteGuard({ children }: PublicAuthRouteGuardProps) {
     );
   }
 
-  if (isAuthenticated) {
+  if (isAuthenticated && !allowAuthenticated) {
     return null;
   }
 
