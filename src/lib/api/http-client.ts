@@ -3,6 +3,7 @@ const API_BASE_URL = (
 ).replace(/\/$/, "");
 
 import type { AuthUser } from "@/lib/auth/auth-model";
+import { withAuthRefreshLock } from "@/lib/auth/auth-refresh-lock";
 import {
   getAuthSessionGeneration,
   isCurrentAuthSessionAccessToken,
@@ -190,7 +191,7 @@ async function refreshAccessToken(
     return refreshRequest.promise;
   }
 
-  const promise = (async () => {
+  const promise = withAuthRefreshLock(generation, async () => {
     const { response, payload } = await executeFetch({
       path: "/api/auth/refresh",
       method: "POST",
@@ -228,7 +229,7 @@ async function refreshAccessToken(
     }
 
     return refreshPayload.accessToken;
-  })();
+  });
   refreshRequest = { generation, promise };
 
   try {

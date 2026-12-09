@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, type ReactNode } from "react";
 import { LoaderCircleIcon } from "lucide-react";
 import { useRouter } from "next/navigation";
 
@@ -12,16 +12,11 @@ type PrivateRouteGuardProps = {
 
 export function PrivateRouteGuard({ children }: PrivateRouteGuardProps) {
   const router = useRouter();
-  const restoreSessionFromRefresh = useAuthSessionStore(
-    (state) => state.restoreSessionFromRefresh,
-  );
   const isAuthReady = useAuthSessionStore((state) => state.isAuthReady);
   const isAuthenticated = useAuthSessionStore((state) => state.isAuthenticated);
   const accessRestriction = useAuthSessionStore(
     (state) => state.accessRestriction,
   );
-  const hasTriedCookieRestoreRef = useRef(false);
-
   useEffect(() => {
     if (!isAuthReady) {
       return;
@@ -33,25 +28,9 @@ export function PrivateRouteGuard({ children }: PrivateRouteGuardProps) {
     }
 
     if (!isAuthenticated) {
-      if (hasTriedCookieRestoreRef.current) {
-        router.replace("/app/sign-in");
-        return;
-      }
-
-      hasTriedCookieRestoreRef.current = true;
-      void restoreSessionFromRefresh().then((restored) => {
-        if (!restored) {
-          router.replace("/app/sign-in");
-        }
-      });
+      router.replace("/app/sign-in");
     }
-  }, [
-    accessRestriction,
-    isAuthReady,
-    isAuthenticated,
-    restoreSessionFromRefresh,
-    router,
-  ]);
+  }, [accessRestriction, isAuthReady, isAuthenticated, router]);
 
   if (!isAuthReady) {
     return (

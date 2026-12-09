@@ -14,13 +14,37 @@ export function AuthStateBootstrap() {
       useAuthTwoFactorStore.persist.rehydrate(),
     ]).then(() => {
       const params = new URLSearchParams(window.location.search);
+      const pathname = window.location.pathname;
+      const sessionState = useAuthSessionStore.getState();
+      const recoveryState = useAuthRecoveryStore.getState();
+      const twoFactorState = useAuthTwoFactorStore.getState();
       const isOAuthErrorRedirect =
-        window.location.pathname === "/app/sign-in" &&
+        pathname === "/app/sign-in" &&
         (params.has("error") || params.has("message"));
+      const isEmailVerificationFlow =
+        pathname === "/app/verify-code" &&
+        Boolean(sessionState.pendingVerification);
+      const isTwoFactorFlow =
+        pathname === "/app/two-fa" && Boolean(twoFactorState.pendingChallenge);
+      const hasActiveRecoveryContext =
+        (recoveryState.step === "code_sent" && recoveryState.email) ||
+        (recoveryState.step === "code_verified" &&
+          recoveryState.email &&
+          recoveryState.recoveryToken);
+      const isRecoveryFlow =
+        [
+          "/app/forgot-password",
+          "/app/check-your-inbox",
+          "/app/reset-password",
+        ].includes(pathname) && Boolean(hasActiveRecoveryContext);
 
-      return useAuthSessionStore
-        .getState()
-        .bootstrapSession({ skipRefresh: isOAuthErrorRedirect });
+      return useAuthSessionStore.getState().bootstrapSession({
+        skipRefresh:
+          isOAuthErrorRedirect ||
+          isEmailVerificationFlow ||
+          isTwoFactorFlow ||
+          isRecoveryFlow,
+      });
     });
   }, []);
 

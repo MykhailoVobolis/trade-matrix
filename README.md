@@ -89,6 +89,6 @@ pnpm format:check  # Check formatting with Prettier
 
 ## Authentication and access
 
-Private routes are protected by `PrivateRouteGuard`. When a session is missing, the app attempts to restore it with a refresh cookie and redirects to `/app/sign-in` if restoration fails. Session state is managed with Zustand and synchronized between tabs.
+The app keeps the access token and current user in the in-memory Zustand auth store. On initial load, `AuthStateBootstrap` restores the session through the backend refresh cookie; `PrivateRouteGuard` waits for that result and redirects to `/app/sign-in` when no session is available. Refresh requests are serialized across same-origin tabs to avoid racing refresh-cookie rotation.
 
 This repository does not include a demo login or test password. Local sign-in requires the separately maintained backend and a valid test account.

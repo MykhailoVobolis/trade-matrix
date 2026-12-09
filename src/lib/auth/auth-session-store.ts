@@ -4,6 +4,7 @@ import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 import { useAuthTwoFactorStore } from "@/lib/auth/auth-two-factor-store";
 
+import { ApiError } from "@/lib/api/http-client";
 import { refreshSessionRequest } from "@/lib/auth/auth-api";
 import type { AuthUser, PendingVerification } from "@/lib/auth/auth-model";
 import {
@@ -33,7 +34,6 @@ type AuthSessionStore = {
   adminAccessDenied: string | null;
   isAdminAccessDenied: boolean;
   bootstrapSession: (options?: { skipRefresh?: boolean }) => Promise<void>;
-  restoreSessionFromRefresh: () => Promise<boolean>;
   beginAuthFlow: () => number;
   completeSignIn: (payload: AuthSessionPayload) => void;
   signOut: () => void;
@@ -44,6 +44,58 @@ type AuthSessionStore = {
   clearPendingVerification: () => void;
   updateCurrentUser: (patch: Partial<AuthUser>) => void;
 };
+
+function getPersistedPendingVerification(
+  persistedState: unknown,
+): PendingVerification | null {
+  if (!persistedState || typeof persistedState !== "object") {
+    return null;
+  }
+
+  const candidate = (persistedState as Record<string, unknown>)[
+    "pendingVerification"
+  ];
+
+  if (!candidate || typeof candidate !== "object") {
+    return null;
+  }
+
+  const record = candidate as Record<string, unknown>;
+  const email = typeof record.email === "string" ? record.email.trim() : "";
+  const state = record.state;
+  const sentAt = record.sentAt;
+
+  if (
+    !email ||
+    email.length > 320 ||
+    !email.includes("@") ||
+    (state !== "code_sent" && state !== "verified") ||
+    typeof sentAt !== "string" ||
+    !Number.isFinite(Date.parse(sentAt))
+  ) {
+    return null;
+  }
+
+  return {
+    email: email.toLowerCase(),
+    state,
+    sentAt,
+  };
+}
+
+function getAccessRestriction(error: unknown): AuthAccessRestriction | null {
+  if (
+    !(error instanceof ApiError) ||
+    (error.code !== "ACCOUNT_BLOCKED" && error.code !== "ACCESS_EXPIRED")
+  ) {
+    return null;
+  }
+
+  return {
+    code: error.code,
+    message: error.message,
+  };
+}
 
 export const useAuthSessionStore = create<AuthSessionStore>()(
   persist(
@@ -78,20 +130,6 @@ export const useAuthSessionStore = create<AuthSessionStore>()(
           return;
         }
 
-        const { accessToken, currentUser } = get();
-
-        if (!accessToken || !currentUser) {
-          set({
-            accessToken: null,
-            currentUser: null,
-            isAuthenticated: false,
-            isAuthReady: true,
-            bootstrapStatus: "ready",
-          });
-          return;
-        }
-        rememberAuthSessionAccessToken(accessToken);
-
         try {
           const session = await refreshSessionRequest();
 
@@ -108,7 +146,7 @@ export const useAuthSessionStore = create<AuthSessionStore>()(
             adminAccessDenied: null,
             isAdminAccessDenied: false,
           });
-        } catch {
+        } catch (error) {
           if (!isAuthSessionGenerationCurrent(authGeneration)) return;
 
           set({
@@ -117,54 +155,8 @@ export const useAuthSessionStore = create<AuthSessionStore>()(
             isAuthenticated: false,
             isAuthReady: true,
             bootstrapStatus: "ready",
+            accessRestriction: getAccessRestriction(error),
           });
-        }
-      },
-      async restoreSessionFromRefresh() {
-        if (get().bootstrapStatus === "bootstrapping") {
-          return false;
-        }
-
-        set({
-          bootstrapStatus: "bootstrapping",
-          isAuthReady: false,
-        });
-        const authGeneration = getAuthSessionGeneration();
-
-        try {
-          const session = await refreshSessionRequest();
-
-          if (!isAuthSessionGenerationCurrent(authGeneration)) {
-            return get().isAuthenticated;
-          }
-          rememberAuthSessionAccessToken(session.accessToken);
-
-          set({
-            accessToken: session.accessToken,
-            currentUser: session.currentUser,
-            isAuthenticated: true,
-            isAuthReady: true,
-            bootstrapStatus: "ready",
-            accessRestriction: null,
-            adminAccessDenied: null,
-            isAdminAccessDenied: false,
-          });
-
-          return true;
-        } catch {
-          if (!isAuthSessionGenerationCurrent(authGeneration)) {
-            return get().isAuthenticated;
-          }
-
-          set({
-            accessToken: null,
-            currentUser: null,
-            isAuthenticated: false,
-            isAuthReady: true,
-            bootstrapStatus: "ready",
-          });
-
-          return false;
         }
       },
       beginAuthFlow() {
@@ -256,9 +248,15 @@ export const useAuthSessionStore = create<AuthSessionStore>()(
       name: "tm-auth-session",
       storage: createJSONStorage(() => localStorage),
       skipHydration: true,
+      version: 1,
+      migrate: (persistedState) => ({
+        pendingVerification: getPersistedPendingVerification(persistedState),
+      }),
+      merge: (persistedState, currentState) => ({
+        ...currentState,
+        pendingVerification: getPersistedPendingVerification(persistedState),
+      }),
       partialize: (state) => ({
-        accessToken: state.accessToken,
-        currentUser: state.currentUser,
         pendingVerification: state.pendingVerification,
       }),
     },
