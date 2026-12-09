@@ -97,6 +97,36 @@ function formatDate(value: string | null) {
     : format(date, "MMM d, yyyy, h:mm a");
 }
 
+function DateTimeDisplay({ value }: { value: string | null }) {
+  if (!value) return <span>Unlimited</span>;
+
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return <span>{value}</span>;
+
+  return (
+    <span className="flex flex-col leading-tight">
+      <span>{format(date, "MMM d, yyyy")}</span>
+      <span className="text-xs text-muted-foreground">
+        {format(date, "h:mm a")}
+      </span>
+    </span>
+  );
+}
+
+function UserAccessBadge({ blocked }: { blocked: boolean }) {
+  return (
+    <span
+      className={
+        blocked
+          ? "inline-flex rounded-full bg-destructive/10 px-2 py-0.5 text-xs font-medium text-destructive"
+          : "inline-flex rounded-full bg-sidebar-primary/10 px-2 py-0.5 text-xs font-medium text-sidebar-primary"
+      }
+    >
+      {blocked ? "Blocked" : "Active"}
+    </span>
+  );
+}
+
 function getErrorMessage(error: unknown) {
   return error instanceof Error
     ? error.message
@@ -851,10 +881,10 @@ export function AdminSettingsPanel() {
           <Table className="table-fixed w-full">
             <TableHeader className="bg-muted/35">
               <TableRow className="hover:bg-transparent">
-                <TableHead className="h-12 w-[55%] px-3 sm:px-5">
+                <TableHead className="h-12 w-[52%] px-3 sm:px-5">
                   Email
                 </TableHead>
-                <TableHead className="w-[29%] px-2 sm:px-4">Added</TableHead>
+                <TableHead className="w-[32%] px-2 sm:px-4">Added</TableHead>
                 <TableHead className="w-[16%] px-1 sm:px-2" />
               </TableRow>
             </TableHeader>
@@ -865,10 +895,10 @@ export function AdminSettingsPanel() {
                     {item.email}
                   </TableCell>
                   <TableCell
-                    className="truncate px-2 text-sm text-muted-foreground sm:px-4"
+                    className="px-2 text-muted-foreground sm:px-4"
                     title={formatDate(item.createdAt)}
                   >
-                    {formatDate(item.createdAt)}
+                    <DateTimeDisplay value={item.createdAt} />
                   </TableCell>
                   <TableCell className="px-1 text-center sm:px-2">
                     <DropdownMenu>
@@ -1017,13 +1047,19 @@ export function AdminSettingsPanel() {
                     </dd>
                   </div>
                   <div>
+                    <dt className="text-xs text-muted-foreground">Access</dt>
+                    <dd className="mt-1">
+                      <UserAccessBadge blocked={Boolean(user.blockedAt)} />
+                    </dd>
+                  </div>
+                  <div>
                     <dt className="text-xs text-muted-foreground">Sessions</dt>
                     <dd className="mt-1">{user.sessions.length}</dd>
                   </div>
-                  <div className="col-span-2 min-w-0">
+                  <div className="min-w-0">
                     <dt className="text-xs text-muted-foreground">Expires</dt>
-                    <dd className="mt-1 break-words">
-                      {formatDate(user.accessExpiresAt)}
+                    <dd className="mt-1">
+                      <DateTimeDisplay value={user.accessExpiresAt} />
                     </dd>
                   </div>
                 </dl>
@@ -1040,22 +1076,25 @@ export function AdminSettingsPanel() {
           <Table className="table-fixed w-full">
             <TableHeader className="bg-muted/35">
               <TableRow className="hover:bg-transparent">
-                <TableHead className="h-14 w-[17%] px-4 text-sm">
+                <TableHead className="h-14 w-[15%] px-4 text-sm">
                   User
                 </TableHead>
                 <TableHead className="h-14 w-[30%] px-4 text-sm">
                   Device
                 </TableHead>
-                <TableHead className="h-14 w-[14%] px-4 text-sm">
+                <TableHead className="h-14 w-[12%] px-4 text-sm">
                   Location
                 </TableHead>
-                <TableHead className="h-14 w-[23%] px-4 text-sm">
+                <TableHead className="h-14 w-[9%] px-2 text-sm">
+                  Access
+                </TableHead>
+                <TableHead className="h-14 w-[19%] px-3 text-sm">
                   Expires
                 </TableHead>
-                <TableHead className="h-14 w-[6%] whitespace-normal px-2 text-sm">
+                <TableHead className="h-14 w-[7%] whitespace-normal px-1 text-xs">
                   Sessions
                 </TableHead>
-                <TableHead className="h-14 w-[10%] px-2" />
+                <TableHead className="h-14 w-[8%] px-2" />
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -1102,11 +1141,14 @@ export function AdminSettingsPanel() {
                     >
                       {activeSession?.location?.trim() || "—"}
                     </TableCell>
+                    <TableCell className="px-2 py-5">
+                      <UserAccessBadge blocked={Boolean(user.blockedAt)} />
+                    </TableCell>
                     <TableCell
-                      className="truncate px-4 py-5 text-muted-foreground"
+                      className="px-3 py-5 text-muted-foreground"
                       title={formatDate(user.accessExpiresAt)}
                     >
-                      {formatDate(user.accessExpiresAt)}
+                      <DateTimeDisplay value={user.accessExpiresAt} />
                     </TableCell>
                     <TableCell className="px-2 py-5">
                       {user.sessions.length}
