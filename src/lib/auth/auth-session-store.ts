@@ -6,7 +6,6 @@ import { useAuthTwoFactorStore } from "@/lib/auth/auth-two-factor-store";
 
 import { refreshSessionRequest } from "@/lib/auth/auth-api";
 import type { AuthUser, PendingVerification } from "@/lib/auth/auth-model";
-import { clearGoogleAuthIntent } from "@/lib/auth/google-auth-intent";
 import {
   advanceAuthSessionGeneration,
   getAuthSessionGeneration,
@@ -33,7 +32,7 @@ type AuthSessionStore = {
   accessRestriction: AuthAccessRestriction | null;
   adminAccessDenied: string | null;
   isAdminAccessDenied: boolean;
-  bootstrapSession: () => Promise<void>;
+  bootstrapSession: (options?: { skipRefresh?: boolean }) => Promise<void>;
   restoreSessionFromRefresh: () => Promise<boolean>;
   beginAuthFlow: () => number;
   completeSignIn: (payload: AuthSessionPayload) => void;
@@ -58,7 +57,7 @@ export const useAuthSessionStore = create<AuthSessionStore>()(
       accessRestriction: null,
       adminAccessDenied: null,
       isAdminAccessDenied: false,
-      async bootstrapSession() {
+      async bootstrapSession({ skipRefresh = false } = {}) {
         if (get().bootstrapStatus !== "idle") {
           return;
         }
@@ -67,6 +66,17 @@ export const useAuthSessionStore = create<AuthSessionStore>()(
           bootstrapStatus: "bootstrapping",
         });
         const authGeneration = getAuthSessionGeneration();
+
+        if (skipRefresh) {
+          set({
+            accessToken: null,
+            currentUser: null,
+            isAuthenticated: false,
+            isAuthReady: true,
+            bootstrapStatus: "ready",
+          });
+          return;
+        }
 
         const { accessToken, currentUser } = get();
 
@@ -87,7 +97,6 @@ export const useAuthSessionStore = create<AuthSessionStore>()(
 
           if (!isAuthSessionGenerationCurrent(authGeneration)) return;
           rememberAuthSessionAccessToken(session.accessToken);
-          clearGoogleAuthIntent();
 
           set({
             accessToken: session.accessToken,
@@ -129,7 +138,6 @@ export const useAuthSessionStore = create<AuthSessionStore>()(
             return get().isAuthenticated;
           }
           rememberAuthSessionAccessToken(session.accessToken);
-          clearGoogleAuthIntent();
 
           set({
             accessToken: session.accessToken,
@@ -170,7 +178,6 @@ export const useAuthSessionStore = create<AuthSessionStore>()(
         return getAuthSessionGeneration();
       },
       completeSignIn({ accessToken, currentUser }) {
-        clearGoogleAuthIntent();
         advanceAuthSessionGeneration(accessToken);
         set({
           accessToken,
@@ -184,7 +191,6 @@ export const useAuthSessionStore = create<AuthSessionStore>()(
         });
       },
       signOut() {
-        clearGoogleAuthIntent();
         advanceAuthSessionGeneration();
         set({
           accessToken: null,

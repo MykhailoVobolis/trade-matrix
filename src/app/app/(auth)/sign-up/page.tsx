@@ -17,7 +17,6 @@ import { PasswordInput } from "@/components/ui/password-input";
 import { ApiError } from "@/lib/api/http-client";
 import { getGoogleAuthHref, signUpRequest } from "@/lib/auth/auth-api";
 import { registrationRestrictedMessage } from "@/lib/auth/auth-error-messages";
-import { markGoogleAuthIntent } from "@/lib/auth/google-auth-intent";
 import { useAuthSessionStore } from "@/lib/auth/auth-session-store";
 import { signUpSchema, type SignUpValues } from "@/lib/auth/auth-schemas";
 import Link from "next/link";
@@ -176,11 +175,6 @@ export default function SignUpPage() {
           <AuthGoogleButton
             label="Sign up with Google"
             nativeButton={false}
-            onClick={markGoogleAuthIntent}
-            onContextMenu={markGoogleAuthIntent}
-            onAuxClick={(event) => {
-              if (event.button === 1) markGoogleAuthIntent();
-            }}
             render={<Link href={getGoogleAuthHref()} />}
           />
           <p className="text-center text-sm text-muted-foreground">

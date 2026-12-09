@@ -12,7 +12,16 @@ export function AuthStateBootstrap() {
       useAuthSessionStore.persist.rehydrate(),
       useAuthRecoveryStore.persist.rehydrate(),
       useAuthTwoFactorStore.persist.rehydrate(),
-    ]).then(() => useAuthSessionStore.getState().bootstrapSession());
+    ]).then(() => {
+      const params = new URLSearchParams(window.location.search);
+      const isOAuthErrorRedirect =
+        window.location.pathname === "/app/sign-in" &&
+        (params.has("error") || params.has("message"));
+
+      return useAuthSessionStore
+        .getState()
+        .bootstrapSession({ skipRefresh: isOAuthErrorRedirect });
+    });
   }, []);
 
   return null;

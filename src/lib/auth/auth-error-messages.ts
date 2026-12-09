@@ -12,33 +12,45 @@ export type AuthErrorNotice = {
   message: string;
 };
 
-export function getOAuthAuthErrorNotice(code: string | null): AuthErrorNotice {
+export function getOAuthAuthErrorNotice(
+  code: string | null,
+  message?: string | null,
+): AuthErrorNotice {
+  let notice: AuthErrorNotice;
+
   switch (code?.toUpperCase()) {
     case "REGISTRATION_RESTRICTED":
-      return {
+      notice = {
         title: "Registration restricted",
         message: registrationRestrictedMessage,
       };
+      break;
     case "ACCOUNT_BLOCKED":
-      return {
+      notice = {
         title: "Account access restricted",
         message: accountBlockedMessage,
       };
+      break;
     case "ACCESS_EXPIRED":
-      return {
+      notice = {
         title: "Account access restricted",
         message: accessExpiredMessage,
       };
+      break;
     case "ACCESS_RESTRICTED":
-      return {
+      notice = {
         title: "Account access restricted",
         message:
           "Access to the platform is restricted. Contact the administrator.",
       };
+      break;
     default:
-      return {
+      notice = {
         title: "Sign-in failed",
         message: "We couldn't complete Google sign-in. Please try again.",
       };
   }
+
+  const backendMessage = message?.trim();
+  return backendMessage ? { ...notice, message: backendMessage } : notice;
 }

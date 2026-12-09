@@ -21,13 +21,9 @@ import { isAuthSessionGenerationCurrent } from "@/lib/auth/auth-session-sync";
 import { signInSchema, type SignInValues } from "@/lib/auth/auth-schemas";
 import { useAuthTwoFactorStore } from "@/lib/auth/auth-two-factor-store";
 import { getOAuthAuthErrorNotice } from "@/lib/auth/auth-error-messages";
-import {
-  consumeGoogleAuthIntent,
-  markGoogleAuthIntent,
-} from "@/lib/auth/google-auth-intent";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { Suspense, useEffect, useRef } from "react";
+import { Suspense } from "react";
 import { useForm } from "react-hook-form";
 
 export default function SignInPage() {
@@ -51,14 +47,11 @@ function SignInForm() {
   const hasOAuthError =
     searchParams.has("error") || searchParams.has("message");
   const oauthErrorNotice = hasOAuthError
-    ? getOAuthAuthErrorNotice(oauthErrorCode ?? null)
+    ? getOAuthAuthErrorNotice(
+        oauthErrorCode ?? null,
+        searchParams.get("message"),
+      )
     : null;
-  const isAuthReady = useAuthSessionStore((state) => state.isAuthReady);
-  const isAuthenticated = useAuthSessionStore((state) => state.isAuthenticated);
-  const restoreSessionFromRefresh = useAuthSessionStore(
-    (state) => state.restoreSessionFromRefresh,
-  );
-  const hasAttemptedSessionRestore = useRef(false);
   const completeSignIn = useAuthSessionStore((state) => state.completeSignIn);
   const clearPendingVerification = useAuthSessionStore(
     (state) => state.clearPendingVerification,
@@ -77,20 +70,6 @@ function SignInForm() {
       password: "",
     },
   });
-
-  useEffect(() => {
-    if (!isAuthReady || hasAttemptedSessionRestore.current) {
-      return;
-    }
-
-    hasAttemptedSessionRestore.current = true;
-
-    const hasGoogleAuthIntent = consumeGoogleAuthIntent();
-
-    if (isAuthenticated || hasOAuthError || !hasGoogleAuthIntent) return;
-
-    void restoreSessionFromRefresh();
-  }, [hasOAuthError, isAuthReady, isAuthenticated, restoreSessionFromRefresh]);
 
   const signInMutation = useMutation({
     mutationFn: ({
@@ -230,11 +209,6 @@ function SignInForm() {
           <AuthDivider />
           <AuthGoogleButton
             nativeButton={false}
-            onClick={markGoogleAuthIntent}
-            onContextMenu={markGoogleAuthIntent}
-            onAuxClick={(event) => {
-              if (event.button === 1) markGoogleAuthIntent();
-            }}
             render={<Link href={getGoogleAuthHref()} />}
           />
           <p className="text-center text-sm text-muted-foreground">
