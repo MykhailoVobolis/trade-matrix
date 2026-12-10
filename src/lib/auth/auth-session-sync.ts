@@ -15,7 +15,7 @@ export type AuthAccessRestriction = {
 
 const handlers: AuthSessionSyncHandlers = {};
 let authSessionGeneration = 0;
-let sessionAccessTokens = new Set<string>();
+let sessionAccessTokenOwners = new Map<string, string>();
 
 export function getAuthSessionGeneration() {
   return authSessionGeneration;
@@ -25,20 +25,39 @@ export function isAuthSessionGenerationCurrent(generation: number) {
   return authSessionGeneration === generation;
 }
 
+export function advanceAuthSessionGeneration(): number;
+export function advanceAuthSessionGeneration(accessToken: null): number;
+export function advanceAuthSessionGeneration(
+  accessToken: string,
+  userId: string,
+): number;
 export function advanceAuthSessionGeneration(
   accessToken: string | null = null,
+  userId?: string,
 ) {
   authSessionGeneration += 1;
-  sessionAccessTokens = accessToken ? new Set([accessToken]) : new Set();
+  sessionAccessTokenOwners = new Map();
+
+  if (accessToken && userId) {
+    sessionAccessTokenOwners.set(accessToken, userId);
+  }
+
   return authSessionGeneration;
 }
 
-export function rememberAuthSessionAccessToken(accessToken: string) {
-  sessionAccessTokens.add(accessToken);
+export function rememberAuthSessionAccessToken(
+  accessToken: string,
+  userId: string,
+) {
+  sessionAccessTokenOwners.set(accessToken, userId);
 }
 
 export function isCurrentAuthSessionAccessToken(accessToken: string) {
-  return sessionAccessTokens.has(accessToken);
+  return sessionAccessTokenOwners.has(accessToken);
+}
+
+export function getAuthUserIdForAccessToken(accessToken: string) {
+  return sessionAccessTokenOwners.get(accessToken) ?? null;
 }
 
 export function setAuthSessionSyncHandlers(
@@ -56,7 +75,7 @@ export function notifySessionRefreshed(
   generation = authSessionGeneration,
 ) {
   if (!isAuthSessionGenerationCurrent(generation)) return false;
-  sessionAccessTokens.add(payload.accessToken);
+  sessionAccessTokenOwners.set(payload.accessToken, payload.currentUser.id);
   handlers.onSessionRefreshed?.(payload);
   return true;
 }

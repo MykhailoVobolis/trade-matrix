@@ -5,6 +5,7 @@ const API_BASE_URL = (
 import type { AuthUser } from "@/lib/auth/auth-model";
 import { withAuthRefreshLock } from "@/lib/auth/auth-refresh-lock";
 import {
+  getAuthUserIdForAccessToken,
   getAuthSessionGeneration,
   isCurrentAuthSessionAccessToken,
   isAuthSessionGenerationCurrent,
@@ -184,6 +185,7 @@ async function executeFetch({
 async function refreshAccessToken(
   credentials: RequestCredentials,
   generation: number,
+  expectedUserId: string | null,
 ) {
   if (!isAuthSessionGenerationCurrent(generation)) return null;
 
@@ -215,6 +217,11 @@ async function refreshAccessToken(
     }
 
     const refreshPayload = payload as RefreshResponse;
+
+    if (expectedUserId && refreshPayload.user.id !== expectedUserId) {
+      notifySessionInvalidated(undefined, generation);
+      return null;
+    }
 
     if (
       !notifySessionRefreshed(
@@ -249,6 +256,9 @@ export async function requestJson<T>({
   retryOnUnauthorized = true,
 }: RequestOptions): Promise<T> {
   const authGeneration = getAuthSessionGeneration();
+  const expectedUserId = accessToken
+    ? getAuthUserIdForAccessToken(accessToken)
+    : null;
   if (accessToken && !isCurrentAuthSessionAccessToken(accessToken)) {
     throw new ApiError("The authentication session changed.", 401);
   }
@@ -291,6 +301,7 @@ export async function requestJson<T>({
     const refreshedAccessToken = await refreshAccessToken(
       credentials,
       authGeneration,
+      expectedUserId,
     );
     ensureCurrentAuthSession(authGeneration);
 
@@ -352,6 +363,9 @@ export async function requestBlob({
   retryOnUnauthorized = true,
 }: RequestOptions): Promise<BlobResponsePayload> {
   const authGeneration = getAuthSessionGeneration();
+  const expectedUserId = accessToken
+    ? getAuthUserIdForAccessToken(accessToken)
+    : null;
   if (accessToken && !isCurrentAuthSessionAccessToken(accessToken)) {
     throw new ApiError("The authentication session changed.", 401);
   }
@@ -400,6 +414,7 @@ export async function requestBlob({
     const refreshedAccessToken = await refreshAccessToken(
       credentials,
       authGeneration,
+      expectedUserId,
     );
     ensureCurrentAuthSession(authGeneration);
 

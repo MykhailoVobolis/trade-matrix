@@ -137,12 +137,14 @@ Backend `auth.service.ts:798` та `:934` перевіряє поточний re
 - [x] Користувач погодив цю специфікацію 2026-12-10.
 - [x] Access-токен і currentUser вилучені з persistence; legacy schema мігрує через allowlist.
 - [x] Bootstrap відновлює сесію через cookie без збереженого токена.
-- [x] OAuth errors і active pending flows пропускають refresh.
-- [x] Guards не дублюють початковий refresh; bootstrap та 401 refresh узгоджені між вкладками; stale responses не відновлюють сесію.
+- [x] OAuth errors, активні pending flows і Google 2FA callback із `method` пропускають звичайний refresh.
+- [x] Guards не дублюють початковий refresh; bootstrap та 401 refresh узгоджені між вкладками; stale responses не відновлюють сесію або не повторюють запит від іншого користувача.
 - [x] Block/expiry, logout і автоматичний 401 refresh обробляються оновленим кодом.
-- [x] Статичні перевірки виконані; результати записані.
+- [x] Недоступне browser storage не зриває гідратацію та cookie bootstrap.
+- [x] Порожня остання сторінка Allowlist після приховування admin-запису прибирається з пагінації.
+- [x] Статичні перевірки після виправлень виконані; результати записані.
 - [ ] Цільові регресійні сценарії AC-01–09 перевірені в браузері з backend.
 
 ## 12. Результати валідації
 
-Успішно пройшли цільовий ESLint, `pnpm exec tsc --noEmit`, Prettier для змінених файлів, `git diff --check` і `pnpm exec next build --webpack`. Автоматизованого test runner у проєкті немає. Браузерні сценарії AC-01–09 із контрольованим акаунтом і backend ще потрібно пройти; тому статус залишається `IN_PROGRESS`, а не `COMPLETE`.
+Після код-рев’ю виправлено перевірку власника access-токена перед прийняттям refresh-відповіді та повтором запиту, обробку Google 2FA callback і скасованого bootstrap, безпечну гідратацію/запис auth stores при недоступному browser storage, а також кількість сторінок Allowlist після приховування admin-запису. Успішно пройшли цільовий ESLint, `pnpm exec tsc --noEmit`, Prettier для змінених файлів, `git diff --check` і `pnpm exec next build --webpack`. Автоматизованого test runner у проєкті немає. Браузерні сценарії AC-01–09 із контрольованим акаунтом і backend ще потрібно пройти; тому статус залишається `IN_PROGRESS`, а не `COMPLETE`.

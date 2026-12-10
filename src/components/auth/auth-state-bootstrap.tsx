@@ -6,12 +6,25 @@ import { useAuthRecoveryStore } from "@/lib/auth/auth-recovery-store";
 import { useAuthSessionStore } from "@/lib/auth/auth-session-store";
 import { useAuthTwoFactorStore } from "@/lib/auth/auth-two-factor-store";
 
+function rehydrateSafely(rehydrate?: () => void | Promise<void>) {
+  if (!rehydrate) return Promise.resolve();
+
+  try {
+    return Promise.resolve(rehydrate()).then(
+      () => undefined,
+      () => undefined,
+    );
+  } catch {
+    return Promise.resolve();
+  }
+}
+
 export function AuthStateBootstrap() {
   useEffect(() => {
     void Promise.all([
-      useAuthSessionStore.persist.rehydrate(),
-      useAuthRecoveryStore.persist.rehydrate(),
-      useAuthTwoFactorStore.persist.rehydrate(),
+      rehydrateSafely(useAuthSessionStore.persist?.rehydrate),
+      rehydrateSafely(useAuthRecoveryStore.persist?.rehydrate),
+      rehydrateSafely(useAuthTwoFactorStore.persist?.rehydrate),
     ]).then(() => {
       const params = new URLSearchParams(window.location.search);
       const pathname = window.location.pathname;
@@ -24,8 +37,12 @@ export function AuthStateBootstrap() {
       const isEmailVerificationFlow =
         pathname === "/app/verify-code" &&
         Boolean(sessionState.pendingVerification);
+      const twoFactorMethod = params.get("method");
+      const hasTwoFactorMethod =
+        twoFactorMethod === "email" || twoFactorMethod === "totp";
       const isTwoFactorFlow =
-        pathname === "/app/two-fa" && Boolean(twoFactorState.pendingChallenge);
+        pathname === "/app/two-fa" &&
+        (Boolean(twoFactorState.pendingChallenge) || hasTwoFactorMethod);
       const hasActiveRecoveryContext =
         (recoveryState.step === "code_sent" && recoveryState.email) ||
         (recoveryState.step === "code_verified" &&

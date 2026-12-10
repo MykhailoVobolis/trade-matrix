@@ -505,10 +505,15 @@ export function AdminSettingsPanel() {
     typeof protectedAdminEmailPageValue === "number"
       ? protectedAdminEmailPageValue
       : undefined;
+  const protectedAdminEmailPageData = cachedEmailPageWithAdmin?.[1];
   const rawAllowedEmailTotal =
     emailsQuery.data?.total ??
     cachedAllowedEmailPages.find(([, data]) => data)?.[1]?.total ??
     0;
+  const rawAllowedEmailPageCount = Math.max(
+    1,
+    Math.ceil(rawAllowedEmailTotal / emailLimit),
+  );
   const visibleAllowedEmailTotal = Math.max(
     0,
     rawAllowedEmailTotal -
@@ -516,9 +521,12 @@ export function AdminSettingsPanel() {
         ? 1
         : 0),
   );
+  const hiddenAdminIsOnlyItemOnLastPage =
+    protectedAdminEmailPage === rawAllowedEmailPageCount &&
+    protectedAdminEmailPageData?.items.length === 1;
   const allowedEmailPageCount = Math.max(
     1,
-    Math.ceil(rawAllowedEmailTotal / emailLimit),
+    rawAllowedEmailPageCount - (hiddenAdminIsOnlyItemOnLastPage ? 1 : 0),
   );
   const visibleEmailRangeStart = visibleAllowedEmailItems.length
     ? (emailPage - 1) * emailLimit -

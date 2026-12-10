@@ -7,6 +7,7 @@ import type {
   PendingTwoFactorChallenge,
   TwoFactorMethod,
 } from "@/lib/auth/auth-model";
+import { createSafeAuthStorage } from "@/lib/auth/auth-persist-storage";
 import { advanceAuthSessionGeneration } from "@/lib/auth/auth-session-sync";
 
 type AuthTwoFactorStore = {
@@ -62,7 +63,7 @@ export const useAuthTwoFactorStore = create<AuthTwoFactorStore>()(
     }),
     {
       name: "tm-auth-two-factor",
-      storage: createJSONStorage(() => sessionStorage),
+      storage: createJSONStorage(() => createSafeAuthStorage("sessionStorage")),
       skipHydration: true,
       partialize: (state) => ({
         preferredMethod: state.preferredMethod,

@@ -45,6 +45,9 @@ export function TwoFactorVerification({ method }: TwoFactorVerificationProps) {
   );
   const clearChallenge = useAuthTwoFactorStore((state) => state.clearChallenge);
   const completeSignIn = useAuthSessionStore((state) => state.completeSignIn);
+  const cancelPendingBootstrap = useAuthSessionStore(
+    (state) => state.cancelPendingBootstrap,
+  );
   const verifyInFlightRef = useRef(false);
   const resendInFlightRef = useRef(false);
   const [code, setCode] = useState("");
@@ -238,6 +241,11 @@ export function TwoFactorVerification({ method }: TwoFactorVerificationProps) {
     }
   }
 
+  function handleBack() {
+    clearChallenge();
+    cancelPendingBootstrap();
+  }
+
   return (
     <AuthWithVisualLayout
       title="2FA Required"
@@ -253,7 +261,7 @@ export function TwoFactorVerification({ method }: TwoFactorVerificationProps) {
           variant="outline"
           size="lg"
           className="w-fit px-5"
-          onClick={clearChallenge}
+          onClick={handleBack}
         >
           <ChevronLeftIcon className="size-4" />
           Back

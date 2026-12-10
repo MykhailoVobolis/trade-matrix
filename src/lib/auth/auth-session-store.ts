@@ -7,6 +7,7 @@ import { useAuthTwoFactorStore } from "@/lib/auth/auth-two-factor-store";
 import { ApiError } from "@/lib/api/http-client";
 import { refreshSessionRequest } from "@/lib/auth/auth-api";
 import type { AuthUser, PendingVerification } from "@/lib/auth/auth-model";
+import { createSafeAuthStorage } from "@/lib/auth/auth-persist-storage";
 import {
   advanceAuthSessionGeneration,
   getAuthSessionGeneration,
@@ -34,6 +35,7 @@ type AuthSessionStore = {
   adminAccessDenied: string | null;
   isAdminAccessDenied: boolean;
   bootstrapSession: (options?: { skipRefresh?: boolean }) => Promise<void>;
+  cancelPendingBootstrap: () => void;
   beginAuthFlow: () => number;
   completeSignIn: (payload: AuthSessionPayload) => void;
   signOut: () => void;
@@ -118,6 +120,14 @@ export const useAuthSessionStore = create<AuthSessionStore>()(
           bootstrapStatus: "bootstrapping",
         });
         const authGeneration = getAuthSessionGeneration();
+        const finishStaleBootstrap = () => {
+          if (get().bootstrapStatus !== "bootstrapping") return;
+
+          set({
+            isAuthReady: true,
+            bootstrapStatus: "ready",
+          });
+        };
 
         if (skipRefresh) {
           set({
@@ -133,8 +143,14 @@ export const useAuthSessionStore = create<AuthSessionStore>()(
         try {
           const session = await refreshSessionRequest();
 
-          if (!isAuthSessionGenerationCurrent(authGeneration)) return;
-          rememberAuthSessionAccessToken(session.accessToken);
+          if (!isAuthSessionGenerationCurrent(authGeneration)) {
+            finishStaleBootstrap();
+            return;
+          }
+          rememberAuthSessionAccessToken(
+            session.accessToken,
+            session.currentUser.id,
+          );
 
           set({
             accessToken: session.accessToken,
@@ -147,7 +163,10 @@ export const useAuthSessionStore = create<AuthSessionStore>()(
             isAdminAccessDenied: false,
           });
         } catch (error) {
-          if (!isAuthSessionGenerationCurrent(authGeneration)) return;
+          if (!isAuthSessionGenerationCurrent(authGeneration)) {
+            finishStaleBootstrap();
+            return;
+          }
 
           set({
             accessToken: null,
@@ -158,6 +177,15 @@ export const useAuthSessionStore = create<AuthSessionStore>()(
             accessRestriction: getAccessRestriction(error),
           });
         }
+      },
+      cancelPendingBootstrap() {
+        if (get().bootstrapStatus !== "bootstrapping") return;
+
+        advanceAuthSessionGeneration();
+        set({
+          isAuthReady: true,
+          bootstrapStatus: "ready",
+        });
       },
       beginAuthFlow() {
         useAuthTwoFactorStore.getState().clearChallenge();
@@ -170,7 +198,7 @@ export const useAuthSessionStore = create<AuthSessionStore>()(
         return getAuthSessionGeneration();
       },
       completeSignIn({ accessToken, currentUser }) {
-        advanceAuthSessionGeneration(accessToken);
+        advanceAuthSessionGeneration(accessToken, currentUser.id);
         set({
           accessToken,
           currentUser,
@@ -246,7 +274,7 @@ export const useAuthSessionStore = create<AuthSessionStore>()(
     }),
     {
       name: "tm-auth-session",
-      storage: createJSONStorage(() => localStorage),
+      storage: createJSONStorage(() => createSafeAuthStorage("localStorage")),
       skipHydration: true,
       version: 1,
       migrate: (persistedState) => ({

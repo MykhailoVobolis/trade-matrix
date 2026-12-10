@@ -2,6 +2,7 @@
 
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
+import { createSafeAuthStorage } from "@/lib/auth/auth-persist-storage";
 
 type RecoveryStep = "idle" | "code_sent" | "code_verified" | "completed";
 
@@ -65,7 +66,7 @@ export const useAuthRecoveryStore = create<AuthRecoveryStore>()(
     }),
     {
       name: "tm-auth-recovery",
-      storage: createJSONStorage(() => sessionStorage),
+      storage: createJSONStorage(() => createSafeAuthStorage("sessionStorage")),
       skipHydration: true,
     },
   ),
