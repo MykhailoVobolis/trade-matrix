@@ -1,6 +1,6 @@
 export type TwoFactorMethod = "email" | "totp";
 
-export type UserRole = "member" | "admin";
+export type UserRole = "ADMIN" | "USER";
 
 export type AuthUser = {
   id: string;
@@ -41,7 +41,7 @@ export const demoAuthUser: AuthUser = {
   firstName: "Mykhailo",
   lastName: "Vobolis",
   email: "mvobolis@gmail.com",
-  role: "admin",
+  role: "USER",
   avatarUrl: null,
 };
 

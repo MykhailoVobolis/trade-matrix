@@ -63,7 +63,7 @@ export function AuthOtpFields({
   }, [onResend, resendHref, secondsLeft]);
 
   async function handleResendAction() {
-    if (!onResend || secondsLeft > 0 || isResending) {
+    if (!onResend || secondsLeft > 0 || disabled || isResending) {
       return;
     }
 
@@ -194,7 +194,7 @@ export function AuthOtpFields({
             <button
               type="button"
               className="font-medium text-sidebar-primary transition-colors hover:text-sidebar-primary/80 disabled:text-muted-foreground"
-              disabled={isResending}
+              disabled={disabled || isResending}
               onClick={handleResendAction}
             >
               Resend

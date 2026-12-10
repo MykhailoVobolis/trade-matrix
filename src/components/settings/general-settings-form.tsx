@@ -184,7 +184,7 @@ export function GeneralSettingsForm({
           <Input
             {...form.register("firstName")}
             id="settings-first-name"
-            className="h-12 rounded-xl text-base"
+            className="h-10 rounded-lg"
             aria-invalid={Boolean(form.formState.errors.firstName)}
             disabled={updateMutation.isPending}
           />
@@ -198,7 +198,7 @@ export function GeneralSettingsForm({
           <Input
             {...form.register("lastName")}
             id="settings-last-name"
-            className="h-12 rounded-xl text-base"
+            className="h-10 rounded-lg"
             aria-invalid={Boolean(form.formState.errors.lastName)}
             disabled={updateMutation.isPending}
           />
@@ -213,7 +213,7 @@ export function GeneralSettingsForm({
             {...form.register("email")}
             id="settings-email-address"
             readOnly
-            className="h-12 rounded-xl text-base"
+            className="h-10 rounded-lg"
             disabled
           />
         </div>

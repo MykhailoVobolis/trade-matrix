@@ -11,6 +11,8 @@ import type {
   AuthUser,
   TwoFactorMethod,
 } from "@/lib/auth/auth-model";
+import { withAuthRefreshLock } from "@/lib/auth/auth-refresh-lock";
+import { getAuthSessionGeneration } from "@/lib/auth/auth-session-sync";
 
 type MessageResponse = {
   message: string;
@@ -113,6 +115,10 @@ function toAuthResult(response: AuthResponse) {
 
 function toAuthFlowError(error: unknown) {
   if (error instanceof ApiError) {
+    if (error.code === "ACCOUNT_BLOCKED" || error.code === "ACCESS_EXPIRED") {
+      return error;
+    }
+
     const message = error.message.toLowerCase();
 
     if (message.includes("expired")) {
@@ -360,12 +366,22 @@ export async function resendTwoFactorCodeRequest({
 }
 
 export async function refreshSessionRequest(): Promise<RefreshSessionResult> {
-  const response = await requestJson<AuthResponse>({
-    path: "/api/auth/refresh",
-    method: "POST",
-  });
+  const generation = getAuthSessionGeneration();
+  const response = await withAuthRefreshLock(generation, () =>
+    requestJson<AuthResponse>({
+      path: "/api/auth/refresh",
+      method: "POST",
+    }),
+  );
 
-  return toAuthResult(response);
+  if (!response) {
+    throw new ApiError("The authentication session changed.", 401);
+  }
+
+  return {
+    accessToken: response.accessToken,
+    currentUser: response.user,
+  };
 }
 
 export async function logoutRequest(accessToken: string) {

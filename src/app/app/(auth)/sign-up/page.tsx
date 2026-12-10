@@ -14,7 +14,9 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { PasswordInput } from "@/components/ui/password-input";
+import { ApiError } from "@/lib/api/http-client";
 import { getGoogleAuthHref, signUpRequest } from "@/lib/auth/auth-api";
+import { registrationRestrictedMessage } from "@/lib/auth/auth-error-messages";
 import { useAuthSessionStore } from "@/lib/auth/auth-session-store";
 import { signUpSchema, type SignUpValues } from "@/lib/auth/auth-schemas";
 import Link from "next/link";
@@ -44,10 +46,13 @@ export default function SignUpPage() {
       router.replace(redirectTo);
     },
   });
+  const isRegistrationRestricted =
+    signUpMutation.error instanceof ApiError &&
+    signUpMutation.error.code === "REGISTRATION_RESTRICTED";
 
   const handleSubmit = form.handleSubmit((values) => {
     signUpMutation.reset();
-    return signUpMutation.mutateAsync(values);
+    signUpMutation.mutate(values);
   });
 
   return (
@@ -59,8 +64,17 @@ export default function SignUpPage() {
         <AuthFormShell className="border-none bg-transparent shadow-none ring-0">
           <form className="space-y-5" onSubmit={handleSubmit} noValidate>
             {signUpMutation.error ? (
-              <AuthInlineMessage variant="error" title="Sign-up failed">
-                {signUpMutation.error.message}
+              <AuthInlineMessage
+                variant="error"
+                title={
+                  isRegistrationRestricted
+                    ? "Registration restricted"
+                    : "Sign-up failed"
+                }
+              >
+                {isRegistrationRestricted
+                  ? registrationRestrictedMessage
+                  : signUpMutation.error.message}
               </AuthInlineMessage>
             ) : null}
             <div className="grid gap-4 sm:grid-cols-2">

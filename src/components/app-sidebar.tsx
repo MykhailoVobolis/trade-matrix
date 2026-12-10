@@ -82,7 +82,7 @@ const navigationItems = [
     icon: PackageIcon,
   },
   {
-    title: "Таблиці",
+    title: "Імпорт даних",
     href: "/app/tables",
     icon: DatabaseIcon,
   },
