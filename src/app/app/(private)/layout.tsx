@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 
 import { AppSidebar } from "@/components/app-sidebar";
 import { PrivateRouteGuard } from "@/components/auth/private-route-guard";
+import { RegistryImportCompletionMonitor } from "@/components/tables/registry-import-completion-monitor";
 import {
   SidebarInset,
   SidebarProvider,
@@ -16,6 +17,7 @@ export default function PrivateAppLayout({ children }: PrivateAppLayoutProps) {
   return (
     <PrivateRouteGuard>
       <SidebarProvider>
+        <RegistryImportCompletionMonitor />
         <AppSidebar />
         <SidebarInset className="min-h-svh min-w-0 overflow-hidden">
           <div className="relative flex min-h-svh min-w-0 flex-1 flex-col overflow-hidden">
