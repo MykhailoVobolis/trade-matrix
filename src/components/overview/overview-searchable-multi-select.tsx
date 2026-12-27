@@ -24,6 +24,7 @@ import {
 type OverviewSearchableMultiSelectProps = {
   label: string;
   placeholder: string;
+  searchHint?: "name-or-tax-number" | "uktzed-code";
   disabled?: boolean;
   selectedValues: string[];
   selectedLabels?: Record<string, string>;
@@ -63,6 +64,7 @@ function getTriggerLabel({
 export function OverviewSearchableMultiSelect({
   label,
   placeholder,
+  searchHint,
   disabled = false,
   selectedValues,
   selectedLabels,
@@ -249,7 +251,13 @@ export function OverviewSearchableMultiSelect({
                 <CommandInput
                   value={searchValue}
                   onValueChange={onSearchChange}
-                  placeholder={`Пошук: ${label.toLowerCase()}...`}
+                  placeholder={
+                    searchHint === "name-or-tax-number"
+                      ? "Пошук за назвою або ЄДРПОУ..."
+                      : searchHint === "uktzed-code"
+                        ? "Пошук за кодом УКТЗЕД..."
+                        : `Пошук: ${label.toLowerCase()}...`
+                  }
                 />
                 <CommandList ref={listRef} onScroll={handleListScroll}>
                   {isLoading ? (
@@ -300,6 +308,11 @@ export function OverviewSearchableMultiSelect({
                                   text={option.label}
                                   className="block whitespace-normal break-words leading-snug"
                                 />
+                                {searchHint === "name-or-tax-number" ? (
+                                  <span className="mt-1 block text-xs text-muted-foreground">
+                                    ЄДРПОУ: {option.value === "0" ? "Неплатник" : option.value}
+                                  </span>
+                                ) : null}
                               </span>
                             </CommandItem>
                           );

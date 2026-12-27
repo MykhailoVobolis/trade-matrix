@@ -432,6 +432,13 @@ function SuppliersFilterField({
     <OverviewSearchableMultiSelect
       label={label}
       placeholder={placeholder}
+      searchHint={
+        dimension === "buyers" || dimension === "suppliers"
+          ? "name-or-tax-number"
+          : dimension === "uktzed"
+            ? "uktzed-code"
+            : undefined
+      }
       disabled={disabled}
       selectedValues={selectedValues}
       selectedLabels={selectedLabels}
