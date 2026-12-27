@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 
 import { OverviewSearchableMultiSelect } from "@/components/overview/overview-searchable-multi-select";
+import { usePersistedFilterSearch } from "@/components/overview/use-persisted-filter-search";
 import { Button } from "@/components/ui/button";
 import { Calendar } from "@/components/ui/calendar";
 import {
@@ -57,6 +58,7 @@ const dependentFilters = [
 ] as const;
 
 const productsFilterLabelStorageKeyPrefix = "products-filter-labels";
+const productsFilterSearchStorageKeyPrefix = "products-filter-search";
 
 function getFilterLabelStorageKey(dimension: FilterDimension) {
   return `${productsFilterLabelStorageKeyPrefix}:${dimension}`;
@@ -268,7 +270,10 @@ function ProductsFilterField({
   onUpdateFilters: (patch: Partial<OverviewFilterValues>) => void;
 }) {
   const selectedValues = state[filterKey];
-  const [searchValue, setSearchValue] = useState("");
+  const [searchValue, setSearchValue] = usePersistedFilterSearch(
+    `${productsFilterSearchStorageKeyPrefix}:${dimension}`,
+    selectedValues.length > 0,
+  );
   const [labelCache, setLabelCache] = useState<Record<string, string>>(() =>
     readFilterLabelCache(dimension),
   );
@@ -293,6 +298,8 @@ function ProductsFilterField({
     () => optionsQuery.data?.pages.flatMap((page) => page.items) ?? [],
     [optionsQuery.data?.pages],
   );
+  const fetchNextOptionsPage = optionsQuery.fetchNextPage;
+  const hasNextOptionsPage = optionsQuery.hasNextPage ?? false;
 
   const selectedLabels = useMemo(() => {
     const labels: Record<string, string> = {};
@@ -330,6 +337,39 @@ function ProductsFilterField({
     [filterKey, onUpdateFilters, optionItems],
   );
 
+  const handleSelectAll = useCallback(async () => {
+    let allOptions = optionItems;
+    let hasNextPage = hasNextOptionsPage;
+
+    while (hasNextPage) {
+      const result = await fetchNextOptionsPage();
+
+      if (!result.data || result.isFetchNextPageError) {
+        throw result.error ?? new Error("Failed to load all filter options.");
+      }
+
+      allOptions = result.data.pages.flatMap((page) => page.items);
+      hasNextPage = result.hasNextPage;
+    }
+
+    setLabelCache((current) => {
+      const next = { ...current };
+      allOptions.forEach((item) => {
+        next[item.value] = item.label;
+      });
+      return next;
+    });
+    handleChange([
+      ...new Set([...selectedValues, ...allOptions.map((item) => item.value)]),
+    ]);
+  }, [
+    fetchNextOptionsPage,
+    handleChange,
+    hasNextOptionsPage,
+    optionItems,
+    selectedValues,
+  ]);
+
   useEffect(() => {
     if (typeof window === "undefined") {
       return;
@@ -350,7 +390,11 @@ function ProductsFilterField({
           ? "name-or-tax-number"
           : dimension === "uktzed"
             ? "uktzed-code"
-            : undefined
+            : dimension === "buyerRegions"
+              ? "buyer-region"
+              : dimension === "products"
+                ? "product-name"
+                : undefined
       }
       disabled={disabled}
       selectedValues={selectedValues}
@@ -361,7 +405,13 @@ function ProductsFilterField({
       errorMessage={optionsQuery.error?.message}
       searchValue={searchValue}
       onSearchChange={setSearchValue}
+      isSearchPending={debouncedSearchValue !== searchValue}
       onChange={handleChange}
+      onSelectAll={
+        dimension === "products" || dimension === "uktzed"
+          ? handleSelectAll
+          : undefined
+      }
       hasMore={optionsQuery.hasNextPage}
       isLoadingMore={optionsQuery.isFetchingNextPage}
       popupMinWidth={popupMinWidth}
