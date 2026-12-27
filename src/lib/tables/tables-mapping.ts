@@ -10,8 +10,6 @@ export const REGISTRY_IMPORT_REQUIRED_MAPPING_FIELDS = [
   "buyerRegionCode",
   "buyerTaxNumber",
   "buyerName",
-  "registrationNumber",
-  "invoiceNumber",
   "invoiceDate",
   "itemDescription",
   "uktzedCode",
@@ -36,8 +34,6 @@ export const REGISTRY_IMPORT_RECOMMENDED_REQUIRED_HEADERS: readonly RegistryImpo
   { header: "Область (Покупець)" },
   { header: "Податковий № (Покупець)" },
   { header: "Найменування/ПІБ (Покупець)" },
-  { header: "Реєстраційний №" },
-  { header: "Номер ПН/РК" },
   { header: "Дата виписки" },
   { header: "Номенклатура товарів/послуг" },
   { header: "Код УКТЗЕД" },
@@ -155,6 +151,8 @@ export function getRegistryImportMappingPolicyMismatch(
   ];
 
   if (
+    context.reviewOptionalFields.length > 0 ||
+    context.unresolvedOptionalFields.length > 0 ||
     reviewFields.some((field) => !isRegistryImportMappingTarget(field)) ||
     context.optionalCandidateSourceColumnIndices.some(
       (index) => !Number.isInteger(index) || !columnIndexes.has(index),

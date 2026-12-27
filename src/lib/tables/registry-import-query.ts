@@ -61,10 +61,26 @@ export function getRegistryImportPollingInterval(
 export async function invalidateRegistryImportAnalyticsQueries(
   queryClient: QueryClient,
 ) {
+  const queryKeys = [
+    ["overview"],
+    ["suppliers"],
+    ["buyers"],
+    ["products"],
+  ] as const;
+
+  await Promise.all(
+    queryKeys.map((queryKey) =>
+      queryClient.cancelQueries({
+        queryKey,
+        predicate: (query) =>
+          query.isActive() &&
+          query.state.fetchStatus === "fetching" &&
+          query.state.data === undefined,
+      }),
+    ),
+  );
+
   await Promise.all([
-    queryClient.invalidateQueries({ queryKey: ["overview"] }),
-    queryClient.invalidateQueries({ queryKey: ["suppliers"] }),
-    queryClient.invalidateQueries({ queryKey: ["buyers"] }),
-    queryClient.invalidateQueries({ queryKey: ["products"] }),
+    ...queryKeys.map((queryKey) => queryClient.invalidateQueries({ queryKey })),
   ]);
 }

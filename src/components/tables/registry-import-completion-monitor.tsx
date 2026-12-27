@@ -12,13 +12,16 @@ import {
 import type { RegistryImportStats } from "@/lib/tables/tables-api";
 
 type StatsSnapshot = {
-  accessToken: string;
+  sessionUserId: string;
   stats: RegistryImportStats;
 };
 
 export function RegistryImportCompletionMonitor() {
   const queryClient = useQueryClient();
   const accessToken = useAuthSessionStore((state) => state.accessToken);
+  const sessionUserId = useAuthSessionStore(
+    (state) => state.currentUser?.id ?? null,
+  );
   const statsQuery = useQuery({
     ...getRegistryImportStatsQueryOptions(accessToken),
     refetchInterval: (query) =>
@@ -26,25 +29,29 @@ export function RegistryImportCompletionMonitor() {
   });
   const statsSnapshotRef = useRef<StatsSnapshot | null>(null);
   const focusReconciliationRef = useRef<Promise<void> | null>(null);
+  const focusStatsRefreshInFlightRef = useRef(false);
   const refetchStats = statsQuery.refetch;
 
   useEffect(() => {
     const currentStats = statsQuery.data;
 
-    if (!accessToken || !currentStats) {
+    if (!accessToken || !sessionUserId || !currentStats) {
+      if (!sessionUserId) {
+        statsSnapshotRef.current = null;
+      }
       return;
     }
 
     const previousSnapshot = statsSnapshotRef.current;
 
-    if (previousSnapshot?.accessToken !== accessToken) {
-      statsSnapshotRef.current = { accessToken, stats: currentStats };
+    if (previousSnapshot?.sessionUserId !== sessionUserId) {
+      statsSnapshotRef.current = { sessionUserId, stats: currentStats };
       return;
     }
 
-    statsSnapshotRef.current = { accessToken, stats: currentStats };
+    statsSnapshotRef.current = { sessionUserId, stats: currentStats };
 
-    if (focusReconciliationRef.current || !previousSnapshot) {
+    if (focusStatsRefreshInFlightRef.current || !previousSnapshot) {
       return;
     }
 
@@ -59,10 +66,10 @@ export function RegistryImportCompletionMonitor() {
     if (completedCountIncreased || activeCycleEnded) {
       void invalidateRegistryImportAnalyticsQueries(queryClient);
     }
-  }, [accessToken, queryClient, statsQuery.data]);
+  }, [accessToken, queryClient, sessionUserId, statsQuery.data]);
 
   useEffect(() => {
-    if (!accessToken) {
+    if (!accessToken || !sessionUserId) {
       statsSnapshotRef.current = null;
       return;
     }
@@ -72,14 +79,19 @@ export function RegistryImportCompletionMonitor() {
         return;
       }
 
+      focusStatsRefreshInFlightRef.current = true;
       const task = (async () => {
-        const refreshedStats = await refetchStats({ cancelRefetch: false });
+        try {
+          const refreshedStats = await refetchStats({ cancelRefetch: false });
 
-        if (refreshedStats.data) {
-          statsSnapshotRef.current = {
-            accessToken,
-            stats: refreshedStats.data,
-          };
+          if (refreshedStats.data) {
+            statsSnapshotRef.current = {
+              sessionUserId,
+              stats: refreshedStats.data,
+            };
+          }
+        } finally {
+          focusStatsRefreshInFlightRef.current = false;
         }
 
         await invalidateRegistryImportAnalyticsQueries(queryClient);
@@ -102,7 +114,7 @@ export function RegistryImportCompletionMonitor() {
 
     window.addEventListener("focus", handleWindowFocus);
     return () => window.removeEventListener("focus", handleWindowFocus);
-  }, [accessToken, queryClient, refetchStats]);
+  }, [accessToken, queryClient, refetchStats, sessionUserId]);
 
   return null;
 }

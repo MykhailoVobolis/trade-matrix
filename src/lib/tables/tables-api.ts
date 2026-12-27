@@ -21,8 +21,6 @@ export type RegistryImportMappingTarget =
   | "buyerRegionCode"
   | "buyerTaxNumber"
   | "buyerName"
-  | "registrationNumber"
-  | "invoiceNumber"
   | "invoiceDate"
   | "itemDescription"
   | "uktzedCode"

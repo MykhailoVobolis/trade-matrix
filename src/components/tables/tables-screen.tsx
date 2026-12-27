@@ -5,6 +5,7 @@ import {
   useCallback,
   useDeferredValue,
   useEffect,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
@@ -47,6 +48,8 @@ import {
   uploadRegistryImportsRequest,
 } from "@/lib/tables/tables-api";
 import {
+  formatMappingCountdown,
+  formatMappingDeadline,
   REGISTRY_IMPORT_RECOMMENDED_REQUIRED_HEADERS,
 } from "@/lib/tables/tables-mapping";
 import { cn } from "@/lib/utils";
@@ -241,6 +244,13 @@ type TablesUploadMutationResult = {
   acceptedFileCount: number;
 };
 
+type TablesFeedback = {
+  variant: "info" | "success" | "error";
+  title: string;
+  message: string;
+  trackedImportIds?: string[];
+};
+
 function formatUploadRejection(rejection: TablesUploadFileRejection) {
   const reason =
     rejection.reason === "file-too-large"
@@ -296,16 +306,22 @@ function getCompletedImportRowsMessage(item: RegistryImportItem) {
 
   const savedRowCount = getApiRowCount(item.savedRowCount);
   const duplicateRowCount = getApiRowCount(item.duplicateRowCount);
+  const rowCount = getApiRowCount(item.rowCount);
 
-  if (
-    savedRowCount !== 0 ||
-    duplicateRowCount === null ||
-    duplicateRowCount === 0
-  ) {
+  if (savedRowCount === null || duplicateRowCount === null) {
     return null;
   }
 
-  return `Усі ${rowCountNumberFormatter.format(duplicateRowCount)} рядків уже були в базі`;
+  if (
+    savedRowCount === 0 &&
+    rowCount !== null &&
+    rowCount > 0 &&
+    duplicateRowCount === rowCount
+  ) {
+    return `Усі ${rowCountNumberFormatter.format(duplicateRowCount)} рядків уже були в базі; нових записів не додано`;
+  }
+
+  return null;
 }
 
 function getStatusMeta(status: RegistryImportStatus) {
@@ -340,6 +356,47 @@ function formatImportFileSize(record: RegistryImportItem) {
   }
 
   return "Unknown";
+}
+
+function RegistryImportMappingExpiry({
+  item,
+  dataUpdatedAt,
+}: {
+  item: RegistryImportItem;
+  dataUpdatedAt: number;
+}) {
+  const [now, setNow] = useState(() => Date.now());
+
+  useEffect(() => {
+    const intervalId = window.setInterval(() => {
+      setNow(Date.now());
+    }, 1000);
+
+    return () => window.clearInterval(intervalId);
+  }, []);
+
+  if (!item.mappingExpiresAt) {
+    return null;
+  }
+
+  const remainingSeconds =
+    item.mappingRemainingSeconds === null ||
+    item.mappingRemainingSeconds === undefined
+      ? null
+      : Math.max(
+          0,
+          item.mappingRemainingSeconds -
+            Math.max(0, now - dataUpdatedAt) / 1000,
+        );
+
+  return (
+    <span className="block text-xs leading-5 text-muted-foreground">
+      Доступно до {formatMappingDeadline(item.mappingExpiresAt)}
+      {remainingSeconds === null
+        ? ""
+        : ` · залишилось ${formatMappingCountdown(remainingSeconds)}`}
+    </span>
+  );
 }
 
 function formatImportDate(value: string) {
@@ -441,6 +498,8 @@ export function TablesScreen() {
     useState<RegistryImportItem | null>(null);
   const [selectedMapping, setSelectedMapping] =
     useState<RegistryImportItem | null>(null);
+  const [mappingStatusRecheckVersion, setMappingStatusRecheckVersion] =
+    useState(0);
   const [query, setQuery] = useState("");
   const deferredQuery = useDeferredValue(query);
   const [selectedStatus, setSelectedStatus] = useState<
@@ -458,14 +517,14 @@ export function TablesScreen() {
   );
   const { currentPage, pageSize } =
     parseTablesPaginationSnapshot(paginationSnapshot);
-  const [feedback, setFeedback] = useState<{
-    variant: "info" | "success" | "error";
-    title: string;
-    message: string;
-  } | null>(null);
+  const [feedback, setFeedback] = useState<TablesFeedback | null>(null);
 
   useEffect(() => {
-    if (!feedback || feedback.variant === "error") {
+    if (
+      !feedback ||
+      feedback.variant === "error" ||
+      feedback.trackedImportIds?.length
+    ) {
       return;
     }
 
@@ -477,6 +536,12 @@ export function TablesScreen() {
   }, [feedback]);
 
   const listFocusReconciliationRef = useRef<Promise<void> | null>(null);
+  const listSnapshotRef = useRef<{
+    querySignature: string;
+    dataUpdatedAt: number;
+    selectedMappingId: string | null;
+    selectedMappingWasListed: boolean;
+  } | null>(null);
 
   const invalidateAnalyticsQueries = useCallback(async () => {
     await invalidateRegistryImportAnalyticsQueries(queryClient);
@@ -501,20 +566,33 @@ export function TablesScreen() {
   }, [invalidateAnalyticsQueries, invalidateImportQueries]);
 
   const normalizedSearch = deferredQuery.trim();
+  const importsQueryKey = useMemo(
+    () =>
+      [
+        "registry-imports",
+        accessToken,
+        currentPage,
+        pageSize,
+        normalizedSearch,
+        selectedStatus,
+      ] as const,
+    [accessToken, currentPage, normalizedSearch, pageSize, selectedStatus],
+  );
+  const importsQueryKeySignature = JSON.stringify([
+    "registry-imports",
+    sessionUserId,
+    currentPage,
+    pageSize,
+    normalizedSearch,
+    selectedStatus,
+  ]);
   const selectedStatusLabel =
     selectedStatus === "all"
       ? "Усі статуси"
       : getStatusMeta(selectedStatus).label;
 
   const importsQuery = useQuery({
-    queryKey: [
-      "registry-imports",
-      accessToken,
-      currentPage,
-      pageSize,
-      normalizedSearch,
-      selectedStatus,
-    ],
+    queryKey: importsQueryKey,
     queryFn: () => {
       if (!accessToken) {
         throw new Error("Authentication required.");
@@ -693,6 +771,12 @@ export function TablesScreen() {
                 : "Жоден файл не передано на сервер.",
             ...failureMessages,
           ].join(" "),
+          trackedImportIds:
+            failureMessages.length === 0 && result.acceptedFileCount > 0
+              ? result.items
+                  .filter((item) => item.status !== "failed")
+                  .map((item) => item.id)
+              : undefined,
         });
       }
 
@@ -780,10 +864,67 @@ export function TablesScreen() {
   }
 
   const imports = importsQuery.data?.items ?? [];
+  const visibleFeedback = useMemo(() => {
+    const trackedImportIds = feedback?.trackedImportIds;
+
+    if (
+      !trackedImportIds?.length ||
+      !importsQuery.data ||
+      importsQuery.dataUpdatedAt === 0
+    ) {
+      return feedback;
+    }
+
+    const trackedItems = trackedImportIds.map((id) =>
+      importsQuery.data.items.find((item) => item.id === id),
+    );
+
+    if (trackedItems.some((item) => !item)) {
+      return feedback;
+    }
+
+    const resolvedItems = trackedItems.filter(
+      (item): item is RegistryImportItem => item !== undefined,
+    );
+    const duplicateItems = resolvedItems.filter(
+      (item) => item.status === "failed" && item.failureCode === "DUPLICATE_FILE",
+    );
+
+    if (duplicateItems.length > 0) {
+      return {
+        variant: "error",
+        title: "Результат завантаження",
+        message: duplicateItems
+          .map(
+            (item) =>
+              `${item.fileName}: ${getRegistryImportFailureMessage(item)}`,
+          )
+          .join(" "),
+      } satisfies TablesFeedback;
+    }
+
+    const hasActiveImports = resolvedItems.some(
+      (item) =>
+        item.status === "queued" ||
+        item.status === "processing" ||
+        item.status === "awaiting_mapping",
+    );
+
+    if (!hasActiveImports) {
+      return null;
+    }
+
+    return feedback;
+  }, [feedback, importsQuery.data, importsQuery.dataUpdatedAt]);
+
   const selectedMappingId = selectedMapping?.id;
   const selectedMappingLiveStatus = selectedMappingId
     ? imports.find((record) => record.id === selectedMappingId)?.status
     : undefined;
+  const selectedMappingIsListed = Boolean(
+    selectedMappingId &&
+      importsQuery.data?.items.some((record) => record.id === selectedMappingId),
+  );
   const totalItems = importsQuery.data?.total ?? 0;
   const totalPages = Math.max(1, Math.ceil(totalItems / pageSize));
   const safeCurrentPage = Math.min(currentPage, totalPages);
@@ -799,9 +940,47 @@ export function TablesScreen() {
     awaiting_mapping: stats?.awaitingMappingCount ?? 0,
     failed: stats?.failedCount ?? 0,
   };
-  const isStatsLoading = statsQuery.isLoading || statsQuery.isFetching;
+  const isStatsLoading = statsQuery.isLoading;
   const isInitialTableLoading =
     !paginationPreferencesLoaded || importsQuery.isLoading;
+
+  useEffect(() => {
+    const previousSnapshot = listSnapshotRef.current;
+    const hasListResponse = Boolean(
+      importsQuery.data && importsQuery.dataUpdatedAt > 0,
+    );
+    const sameQuery =
+      previousSnapshot?.querySignature === importsQueryKeySignature;
+    const sameSelectedMapping =
+      previousSnapshot?.selectedMappingId === (selectedMappingId ?? null);
+    const listResponseChanged =
+      previousSnapshot?.dataUpdatedAt !== importsQuery.dataUpdatedAt;
+
+    if (
+      hasListResponse &&
+      selectedMappingId &&
+      !selectedMappingIsListed &&
+      sameQuery &&
+      sameSelectedMapping &&
+      listResponseChanged &&
+      previousSnapshot?.selectedMappingWasListed
+    ) {
+      setMappingStatusRecheckVersion((version) => version + 1);
+    }
+
+    listSnapshotRef.current = {
+      querySignature: importsQueryKeySignature,
+      dataUpdatedAt: importsQuery.dataUpdatedAt,
+      selectedMappingId: selectedMappingId ?? null,
+      selectedMappingWasListed: selectedMappingIsListed,
+    };
+  }, [
+    importsQuery.data,
+    importsQuery.dataUpdatedAt,
+    importsQueryKeySignature,
+    selectedMappingId,
+    selectedMappingIsListed,
+  ]);
 
   useEffect(() => {
     if (
@@ -863,7 +1042,7 @@ export function TablesScreen() {
                   <div className="mt-2 space-y-3 rounded-lg border border-border/70 bg-muted/30 p-3 text-foreground">
                     <section>
                       <h3 className="mb-1 font-medium">
-                        Обов’язкові колонки (15)
+                        Обов’язкові колонки ({REGISTRY_IMPORT_RECOMMENDED_REQUIRED_HEADERS.length})
                       </h3>
                       <ul className="grid gap-x-5 gap-y-1 pl-5 text-xs sm:grid-cols-2">
                         {REGISTRY_IMPORT_RECOMMENDED_REQUIRED_HEADERS.map(
@@ -909,12 +1088,12 @@ export function TablesScreen() {
         </CardHeader>
 
         <CardContent className="space-y-4 pt-5">
-          {feedback ? (
+          {visibleFeedback ? (
             <AuthInlineMessage
-              variant={feedback.variant}
-              title={feedback.title}
+              variant={visibleFeedback.variant}
+              title={visibleFeedback.title}
             >
-              {feedback.message}
+              {visibleFeedback.message}
             </AuthInlineMessage>
           ) : null}
 
@@ -1044,6 +1223,12 @@ export function TablesScreen() {
                               <span className="block font-medium text-foreground">
                                 {record.fileName}
                               </span>
+                              {record.status === "awaiting_mapping" ? (
+                                <RegistryImportMappingExpiry
+                                  item={record}
+                                  dataUpdatedAt={importsQuery.dataUpdatedAt}
+                                />
+                              ) : null}
                               {completedRowsMessage ? (
                                 <span className="flex items-start gap-1 text-xs leading-5 text-muted-foreground">
                                   <AlertCircleIcon
@@ -1055,7 +1240,8 @@ export function TablesScreen() {
                               ) : null}
                               {record.status === "failed" &&
                               (record.errorMessage ||
-                                record.failureCode === "DUPLICATE_FILE") ? (
+                                record.failureCode === "DUPLICATE_FILE" ||
+                                record.failureCode === "MAPPING_EXPIRED") ? (
                                 <span className="block whitespace-normal break-words text-xs leading-5 text-destructive">
                                   {getRegistryImportFailureMessage(record)}
                                 </span>
@@ -1249,6 +1435,7 @@ export function TablesScreen() {
           accessToken={accessToken}
           sessionUserId={sessionUserId}
           item={selectedMapping}
+          statusRecheckVersion={mappingStatusRecheckVersion}
           onClose={closeMappingDialog}
           onImportStateChanged={invalidateImportQueries}
           onNotice={handleMappingNotice}

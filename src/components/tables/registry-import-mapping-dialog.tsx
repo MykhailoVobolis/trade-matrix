@@ -67,6 +67,7 @@ type RegistryImportMappingDialogProps = {
   accessToken: string;
   sessionUserId: string | null;
   item: RegistryImportItem;
+  statusRecheckVersion: number;
   onClose: (importId: string) => void;
   onImportStateChanged: () => Promise<void>;
   onNotice: (message: string) => void;
@@ -142,6 +143,7 @@ export function RegistryImportMappingDialog({
   accessToken,
   sessionUserId,
   item,
+  statusRecheckVersion,
   onClose,
   onImportStateChanged,
   onNotice,
@@ -167,8 +169,10 @@ export function RegistryImportMappingDialog({
     useRef<Promise<MappingReconciliationResult> | null>(null);
   const expiryCheckKeyRef = useRef<string | null>(null);
   const confirmationInFlightRef = useRef(false);
+  const pendingStatusRecheckRef = useRef(false);
   const sessionUserIdRef = useRef(sessionUserId);
   const sessionQueryKeyRef = useRef(queryKey);
+  const statusRecheckVersionRef = useRef(statusRecheckVersion);
   const terminalErrorHandledRef = useRef<string | null>(null);
   const remainingAnchorRef = useRef<{
     seconds: number;
@@ -239,6 +243,21 @@ export function RegistryImportMappingDialog({
       }
     }
   }, [expired, mappingError, refetchMappingContext]);
+
+  useEffect(() => {
+    if (statusRecheckVersionRef.current === statusRecheckVersion) {
+      return;
+    }
+
+    statusRecheckVersionRef.current = statusRecheckVersion;
+
+    if (confirmationInFlightRef.current) {
+      pendingStatusRecheckRef.current = true;
+      return;
+    }
+
+    void reconcileMappingContext();
+  }, [reconcileMappingContext, statusRecheckVersion]);
 
   useEffect(() => {
     if (!context || mappingQuery.dataUpdatedAt === 0) {
@@ -413,16 +432,10 @@ export function RegistryImportMappingDialog({
       return [];
     }
 
-    const fields = new Map(
-      context.fields
-        .filter(({ field }) => isRegistryImportMappingTarget(field))
-        .map((field) => [field.field, field]),
+    return context.fields.filter(
+      ({ field, required }) =>
+        required && isRegistryImportMappingTarget(field),
     );
-
-    return REGISTRY_IMPORT_MAPPING_TARGETS.flatMap((field) => {
-      const metadata = fields.get(field);
-      return metadata ? [metadata] : [];
-    });
   }, [context]);
 
   const validation = useMemo(
@@ -530,11 +543,23 @@ export function RegistryImportMappingDialog({
           if (expiryCheckKeyRef.current !== checkKey) {
             expiryCheckKeyRef.current = checkKey;
             await reconcileMappingContext();
+            reconciledAfterError = true;
           }
         }
       } finally {
         confirmationInFlightRef.current = false;
         setIsConfirmationInFlight(false);
+
+        const shouldReconcileAfterFailure =
+          pendingStatusRecheckRef.current &&
+          !succeeded &&
+          !serverReportedExpiry &&
+          !reconciledAfterError;
+        pendingStatusRecheckRef.current = false;
+
+        if (shouldReconcileAfterFailure) {
+          await reconcileMappingContext();
+        }
       }
     }
   }
@@ -676,7 +701,7 @@ export function RegistryImportMappingDialog({
                   title="Несумісна політика зіставлення"
                 >
                   Backend повернув набір mapping targets, який відрізняється від
-                  погоджених 15 обов’язкових полів. Підтвердження вимкнено;
+                  погоджених {REGISTRY_IMPORT_MAPPING_TARGETS.length} обов’язкових полів. Підтвердження вимкнено;
                   оновіть список або зверніться до адміністратора.
                 </AuthInlineMessage>
               ) : null}
