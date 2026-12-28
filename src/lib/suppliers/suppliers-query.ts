@@ -2,6 +2,7 @@ import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 
 import {
   buildSuppliersBaseSearchParams,
+  buildSuppliersFilterOptionsSearchParams,
   buildSuppliersTableSearchParams,
   getSuppliersDashboardRequest,
   getSuppliersFilterOptionsRequest,
@@ -48,11 +49,13 @@ export const suppliersQueryKeys = {
     [
       "suppliers",
       "filter-options",
-      dimension,
-      search,
-      page,
-      limit,
-      buildSuppliersBaseSearchParams(state).toString(),
+      buildSuppliersFilterOptionsSearchParams({
+        state,
+        dimension,
+        search,
+        page,
+        limit,
+      }).toString(),
     ] as const,
   rankings: ({
     state,
@@ -95,7 +98,6 @@ export function useSuppliersDashboardQuery({
       });
     },
     enabled: Boolean(accessToken),
-    placeholderData: (previousData) => previousData,
   });
 }
 
@@ -119,7 +121,6 @@ export function useSuppliersTableQuery({
       });
     },
     enabled: Boolean(accessToken),
-    placeholderData: (previousData) => previousData,
   });
 }
 
@@ -167,7 +168,6 @@ export function useSuppliersFilterOptionsInfiniteQuery({
       return loadedCount < lastPage.total ? lastPage.page + 1 : undefined;
     },
     enabled: Boolean(accessToken) && enabled,
-    placeholderData: (previousData) => previousData,
   });
 }
 
@@ -210,6 +210,10 @@ export function useSuppliersRankingsQuery({
         accessToken,
       });
     },
-    enabled: Boolean(accessToken) && enabled,
+    enabled:
+      Boolean(accessToken) &&
+      enabled &&
+      (state.supplierTaxNumbers.length > 0 ||
+        state.buyerRegionCodes.length > 0),
   });
 }

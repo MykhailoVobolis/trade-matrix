@@ -2,6 +2,7 @@ import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 
 import {
   buildBuyersBaseSearchParams,
+  buildBuyersFilterOptionsSearchParams,
   buildBuyersTableSearchParams,
   getBuyersDashboardRequest,
   getBuyersFilterOptionsRequest,
@@ -48,11 +49,13 @@ export const buyersQueryKeys = {
     [
       "buyers",
       "filter-options",
-      dimension,
-      search,
-      page,
-      limit,
-      buildBuyersBaseSearchParams(state).toString(),
+      buildBuyersFilterOptionsSearchParams({
+        state,
+        dimension,
+        search,
+        page,
+        limit,
+      }).toString(),
     ] as const,
   rankings: ({
     state,
@@ -95,7 +98,6 @@ export function useBuyersDashboardQuery({
       });
     },
     enabled: Boolean(accessToken),
-    placeholderData: (previousData) => previousData,
   });
 }
 
@@ -119,7 +121,6 @@ export function useBuyersTableQuery({
       });
     },
     enabled: Boolean(accessToken),
-    placeholderData: (previousData) => previousData,
   });
 }
 
@@ -167,7 +168,6 @@ export function useBuyersFilterOptionsInfiniteQuery({
       return loadedCount < lastPage.total ? lastPage.page + 1 : undefined;
     },
     enabled: Boolean(accessToken) && enabled,
-    placeholderData: (previousData) => previousData,
   });
 }
 
@@ -210,6 +210,9 @@ export function useBuyersRankingsQuery({
         accessToken,
       });
     },
-    enabled: Boolean(accessToken) && enabled,
+    enabled:
+      Boolean(accessToken) &&
+      enabled &&
+      (state.buyerTaxNumbers.length > 0 || state.buyerRegionCodes.length > 0),
   });
 }

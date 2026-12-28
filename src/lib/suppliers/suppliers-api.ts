@@ -128,6 +128,48 @@ export function buildSuppliersBaseSearchParams(
   return params;
 }
 
+export function buildSuppliersFilterOptionsSearchParams({
+  state,
+  dimension,
+  search,
+  page = 1,
+  limit = 10,
+}: {
+  state: OverviewFilterState;
+  dimension: SuppliersFilterOptionsDimension;
+  search?: string;
+  page?: number;
+  limit?: number;
+}) {
+  const params = buildSuppliersBaseSearchParams(state);
+  const dimensionParams: Record<SuppliersFilterOptionsDimension, string> = {
+    buyers: "buyerTaxNumbers",
+    suppliers: "supplierTaxNumbers",
+    buyerRegions: "buyerRegionCodes",
+    products: "products",
+    uktzed: "uktzed",
+  };
+
+  [
+    "dateFrom",
+    "dateTo",
+    "comparisonMode",
+    "compareDateFrom",
+    "compareDateTo",
+    "timeGrain",
+  ].forEach((key) => params.delete(key));
+  params.delete(dimensionParams[dimension]);
+  params.set("dimension", dimension);
+  params.set("page", String(page));
+  params.set("limit", String(limit));
+
+  if (search?.trim()) {
+    params.set("search", search.trim());
+  }
+
+  return params;
+}
+
 export function buildSuppliersTableSearchParams(
   state: OverviewFilterState,
 ): URLSearchParams {
@@ -210,17 +252,17 @@ export async function getSuppliersFilterOptionsRequest({
   limit?: number;
   accessToken: string;
 }): Promise<SuppliersFilterOptionsResponse> {
-  const params = buildSuppliersBaseSearchParams(state);
-  params.set("dimension", dimension);
-  params.set("page", String(page));
-  params.set("limit", String(limit));
-
-  if (search?.trim()) {
-    params.set("search", search.trim());
-  }
-
   return requestJson<SuppliersFilterOptionsResponse>({
-    path: buildRequestPath("/api/analytics/suppliers/filter-options", params),
+    path: buildRequestPath(
+      "/api/analytics/suppliers/filter-options",
+      buildSuppliersFilterOptionsSearchParams({
+        state,
+        dimension,
+        search,
+        page,
+        limit,
+      }),
+    ),
     accessToken,
   });
 }
