@@ -249,6 +249,7 @@ type TablesFeedback = {
   title: string;
   message: string;
   trackedImportIds?: string[];
+  trackingStartedAt?: number;
 };
 
 function formatUploadRejection(rejection: TablesUploadFileRejection) {
@@ -777,6 +778,10 @@ export function TablesScreen() {
                   .filter((item) => item.status !== "failed")
                   .map((item) => item.id)
               : undefined,
+          trackingStartedAt:
+            failureMessages.length === 0 && result.acceptedFileCount > 0
+              ? Date.now()
+              : undefined,
         });
       }
 
@@ -864,6 +869,95 @@ export function TablesScreen() {
   }
 
   const imports = importsQuery.data?.items ?? [];
+  useEffect(() => {
+    const trackedImportIds = feedback?.trackedImportIds;
+    const trackingStartedAt = feedback?.trackingStartedAt;
+
+    if (
+      !trackedImportIds?.length ||
+      trackingStartedAt === undefined ||
+      !importsQuery.data ||
+      importsQuery.dataUpdatedAt <= trackingStartedAt ||
+      importsQuery.isFetching
+    ) {
+      return;
+    }
+
+    const trackedItems = trackedImportIds.map((id) =>
+      importsQuery.data.items.find((item) => item.id === id),
+    );
+
+    if (trackedItems.some((item) => !item)) {
+      const timeoutId = window.setTimeout(() => {
+        setFeedback((current) =>
+          current !== null && current === feedback
+            ? {
+                ...current,
+                trackedImportIds: undefined,
+                trackingStartedAt: undefined,
+              }
+            : current,
+        );
+      }, 0);
+
+      return () => window.clearTimeout(timeoutId);
+    }
+
+    const resolvedItems = trackedItems.filter(
+      (item): item is RegistryImportItem => item !== undefined,
+    );
+    const duplicateItems = resolvedItems.filter(
+      (item) =>
+        item.status === "failed" && item.failureCode === "DUPLICATE_FILE",
+    );
+
+    if (duplicateItems.length > 0) {
+      const timeoutId = window.setTimeout(() => {
+        setFeedback((current) =>
+          current !== null && current === feedback
+            ? {
+                ...current,
+                variant: "error",
+                title: "Результат завантаження",
+                message: duplicateItems
+                  .map(
+                    (item) =>
+                      `${item.fileName}: ${getRegistryImportFailureMessage(item)}`,
+                  )
+                  .join(" "),
+                trackedImportIds: undefined,
+                trackingStartedAt: undefined,
+              }
+            : current,
+        );
+      }, 0);
+
+      return () => window.clearTimeout(timeoutId);
+    }
+
+    const hasActiveImports = resolvedItems.some(
+      (item) =>
+        item.status === "queued" ||
+        item.status === "processing" ||
+        item.status === "awaiting_mapping",
+    );
+
+    if (!hasActiveImports) {
+      const timeoutId = window.setTimeout(() => {
+        setFeedback((current) =>
+          current !== null && current === feedback ? null : current,
+        );
+      }, 0);
+
+      return () => window.clearTimeout(timeoutId);
+    }
+  }, [
+    feedback,
+    importsQuery.data,
+    importsQuery.dataUpdatedAt,
+    importsQuery.isFetching,
+  ]);
+
   const visibleFeedback = useMemo(() => {
     const trackedImportIds = feedback?.trackedImportIds;
 
@@ -887,7 +981,8 @@ export function TablesScreen() {
       (item): item is RegistryImportItem => item !== undefined,
     );
     const duplicateItems = resolvedItems.filter(
-      (item) => item.status === "failed" && item.failureCode === "DUPLICATE_FILE",
+      (item) =>
+        item.status === "failed" && item.failureCode === "DUPLICATE_FILE",
     );
 
     if (duplicateItems.length > 0) {
@@ -923,7 +1018,7 @@ export function TablesScreen() {
     : undefined;
   const selectedMappingIsListed = Boolean(
     selectedMappingId &&
-      importsQuery.data?.items.some((record) => record.id === selectedMappingId),
+    importsQuery.data?.items.some((record) => record.id === selectedMappingId),
   );
   const totalItems = importsQuery.data?.total ?? 0;
   const totalPages = Math.max(1, Math.ceil(totalItems / pageSize));
@@ -1042,7 +1137,8 @@ export function TablesScreen() {
                   <div className="mt-2 space-y-3 rounded-lg border border-border/70 bg-muted/30 p-3 text-foreground">
                     <section>
                       <h3 className="mb-1 font-medium">
-                        Обов’язкові колонки ({REGISTRY_IMPORT_RECOMMENDED_REQUIRED_HEADERS.length})
+                        Обов’язкові колонки (
+                        {REGISTRY_IMPORT_RECOMMENDED_REQUIRED_HEADERS.length})
                       </h3>
                       <ul className="grid gap-x-5 gap-y-1 pl-5 text-xs sm:grid-cols-2">
                         {REGISTRY_IMPORT_RECOMMENDED_REQUIRED_HEADERS.map(
