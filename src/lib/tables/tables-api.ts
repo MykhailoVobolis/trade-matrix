@@ -1,7 +1,7 @@
 import { requestJson } from "@/lib/api/http-client";
 
 export const MAX_TABLE_UPLOAD_FILES = 10;
-export const MAX_TABLE_UPLOAD_FILE_SIZE_BYTES = 10 * 1024 * 1024;
+export const MAX_TABLE_UPLOAD_FILE_SIZE_BYTES = 20 * 1024 * 1024;
 export const MAX_TABLE_UPLOAD_TOTAL_SIZE_BYTES = 50 * 1024 * 1024;
 export const TABLE_UPLOAD_ACCEPTED_EXTENSIONS = [".xlsx", ".csv"] as const;
 export const TABLE_UPLOAD_ACCEPT_ATTRIBUTE = [
@@ -12,8 +12,93 @@ export const TABLE_UPLOAD_ACCEPT_ATTRIBUTE = [
 ].join(",");
 
 export type RegistryImportStatus =
-  "queued" | "processing" | "completed" | "failed";
+  "queued" | "processing" | "awaiting_mapping" | "completed" | "failed";
 export type RegistryImportFileType = "XLSX" | "CSV";
+
+export type RegistryImportMappingTarget =
+  | "sellerTaxNumber"
+  | "sellerName"
+  | "buyerRegionCode"
+  | "buyerTaxNumber"
+  | "buyerName"
+  | "invoiceDate"
+  | "itemDescription"
+  | "uktzedCode"
+  | "unitName"
+  | "quantity"
+  | "unitPriceActual"
+  | "supplyAmountWithoutVat"
+  | "vatAmount";
+
+export type RegistryImportMappingField = {
+  field: RegistryImportMappingTarget;
+  label: string;
+  /** Requires a source-column assignment; source cell values may still be blank. */
+  required: boolean;
+  expectedType: "text" | "date" | "decimal";
+};
+
+export type RegistryImportSourceColumn = {
+  sourceColumnIndex: number;
+  label: string;
+  header: string;
+  sampleValues: string[];
+  sampleCellKinds: Array<"blank" | "date" | "number" | "text">;
+};
+
+export type RegistryImportMappingAssignment = {
+  field: RegistryImportMappingTarget;
+  sourceColumnIndex: number;
+  matchType: "canonical" | "synonym" | "manual";
+};
+
+export type RegistryImportCompatibilityWarning = {
+  sampleIndex: number;
+  code: "POTENTIAL_TYPE_MISMATCH";
+  severity: "warning";
+  message: string;
+};
+
+export type RegistryImportCompatibilityFeedbackEntry = {
+  expectedType: "text" | "date" | "decimal";
+  sourceColumnIndex: number;
+  assessment: "insufficient_sample" | "no_warning" | "warning";
+  warnings: RegistryImportCompatibilityWarning[];
+};
+
+export type RegistryImportCompatibilityFeedback = {
+  scope: "preview";
+  sampledRowCount: number;
+  entries: RegistryImportCompatibilityFeedbackEntry[];
+};
+
+export type RegistryImportMappingResponse = {
+  importId: string;
+  revision: number;
+  dictionaryVersion: string;
+  sheetName: string | null;
+  fields: RegistryImportMappingField[];
+  columns: RegistryImportSourceColumn[];
+  assignments: RegistryImportMappingAssignment[];
+  reviewRequiredFields: RegistryImportMappingTarget[];
+  unresolvedRequiredFields: RegistryImportMappingTarget[];
+  reviewOptionalFields: RegistryImportMappingTarget[];
+  unresolvedOptionalFields: RegistryImportMappingTarget[];
+  /** Legacy API name for source columns whose headers were not recognized. */
+  optionalCandidateSourceColumnIndices: number[];
+  compatibilityFeedback: RegistryImportCompatibilityFeedback;
+  mappingExpiresAt: string;
+  serverTime: string;
+  remainingSeconds: number;
+};
+
+export type ConfirmRegistryImportMappingPayload = {
+  revision: number;
+  assignments: Array<{
+    field: RegistryImportMappingTarget;
+    sourceColumnIndex: number;
+  }>;
+};
 
 export type RegistryImportUploadItem = {
   id: string;
@@ -30,6 +115,19 @@ export type RegistryImportUploadItem = {
 export type RegistryImportItem = RegistryImportUploadItem & {
   status: RegistryImportStatus;
   rowCount: number | null;
+  savedRowCount: number | null;
+  duplicateRowCount: number | null;
+  mappingRevision: number;
+  requiresMapping: boolean;
+  reviewRequiredFields?: RegistryImportMappingTarget[];
+  unresolvedRequiredFields?: RegistryImportMappingTarget[];
+  reviewOptionalFields?: RegistryImportMappingTarget[];
+  unresolvedOptionalFields?: RegistryImportMappingTarget[];
+  /** Legacy API name for source columns whose headers were not recognized. */
+  optionalCandidateSourceColumnIndices?: number[];
+  mappingExpiresAt?: string | null;
+  mappingRemainingSeconds?: number | null;
+  failureCode?: string | null;
 };
 
 export type RegistryImportListResponse = {
@@ -47,6 +145,7 @@ export type RegistryImportStats = {
   completedCount: number;
   processingCount: number;
   queuedCount: number;
+  awaitingMappingCount: number;
   failedCount: number;
   totalFiles: number;
   totalSizeBytes: number;
@@ -120,41 +219,57 @@ export type PreparedTablesUploadPayload = {
 
 export type TablesUploadValidationError =
   | "too-many-files"
-  | "file-too-large"
   | "total-size-too-large"
+  | "file-too-large"
   | "unsupported-extension";
 
-export function validateTablesUploadFiles(
-  files: File[],
-): TablesUploadValidationError | null {
-  if (files.length > MAX_TABLE_UPLOAD_FILES) {
-    return "too-many-files";
-  }
+export type TablesUploadFileRejection = {
+  file: File;
+  reason: "file-too-large" | "unsupported-extension";
+};
 
-  if (files.some((file) => file.size > MAX_TABLE_UPLOAD_FILE_SIZE_BYTES)) {
-    return "file-too-large";
+export type TablesUploadAssessment =
+  | {
+      valid: false;
+      requestError: "too-many-files" | "total-size-too-large";
+    }
+  | {
+      valid: true;
+      acceptedFiles: File[];
+      rejectedFiles: TablesUploadFileRejection[];
+    };
+
+export function assessTablesUploadFiles(files: File[]): TablesUploadAssessment {
+  if (files.length > MAX_TABLE_UPLOAD_FILES) {
+    return { valid: false, requestError: "too-many-files" };
   }
 
   if (
     files.reduce((totalBytes, file) => totalBytes + file.size, 0) >
     MAX_TABLE_UPLOAD_TOTAL_SIZE_BYTES
   ) {
-    return "total-size-too-large";
+    return { valid: false, requestError: "total-size-too-large" };
   }
 
-  if (
-    files.some((file) => {
-      const normalizedName = file.name.toLowerCase();
+  const acceptedFiles: File[] = [];
+  const rejectedFiles: TablesUploadFileRejection[] = [];
 
-      return !TABLE_UPLOAD_ACCEPTED_EXTENSIONS.some((extension) =>
-        normalizedName.endsWith(extension),
-      );
-    })
-  ) {
-    return "unsupported-extension";
-  }
+  files.forEach((file) => {
+    const normalizedName = file.name.toLowerCase();
+    const hasAcceptedExtension = TABLE_UPLOAD_ACCEPTED_EXTENSIONS.some(
+      (extension) => normalizedName.endsWith(extension),
+    );
 
-  return null;
+    if (!hasAcceptedExtension) {
+      rejectedFiles.push({ file, reason: "unsupported-extension" });
+    } else if (file.size > MAX_TABLE_UPLOAD_FILE_SIZE_BYTES) {
+      rejectedFiles.push({ file, reason: "file-too-large" });
+    } else {
+      acceptedFiles.push(file);
+    }
+  });
+
+  return { valid: true, acceptedFiles, rejectedFiles };
 }
 
 function buildQueryString(params: Record<string, string | number | undefined>) {
@@ -240,6 +355,36 @@ export async function getRegistryImportStatsRequest({
 }): Promise<RegistryImportStats> {
   return requestJson<RegistryImportStats>({
     path: "/api/registry-imports/stats",
+    accessToken,
+  });
+}
+
+export async function getRegistryImportMappingRequest({
+  id,
+  accessToken,
+}: {
+  id: string;
+  accessToken: string;
+}): Promise<RegistryImportMappingResponse> {
+  return requestJson<RegistryImportMappingResponse>({
+    path: `/api/registry-imports/${id}/mapping`,
+    accessToken,
+  });
+}
+
+export async function confirmRegistryImportMappingRequest({
+  id,
+  payload,
+  accessToken,
+}: {
+  id: string;
+  payload: ConfirmRegistryImportMappingPayload;
+  accessToken: string;
+}): Promise<RegistryImportItem> {
+  return requestJson<RegistryImportItem>({
+    path: `/api/registry-imports/${id}/mapping`,
+    method: "POST",
+    body: payload,
     accessToken,
   });
 }

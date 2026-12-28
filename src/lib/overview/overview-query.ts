@@ -2,6 +2,7 @@ import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 
 import {
   buildOverviewBaseSearchParams,
+  buildOverviewFilterOptionsSearchParams,
   getOverviewRankingsRequest,
   buildOverviewTableSearchParams,
   getOverviewFilterOptionsRequest,
@@ -48,11 +49,13 @@ export const overviewQueryKeys = {
     [
       "overview",
       "filter-options",
-      dimension,
-      search,
-      page,
-      limit,
-      buildOverviewBaseSearchParams(state).toString(),
+      buildOverviewFilterOptionsSearchParams({
+        state,
+        dimension,
+        search,
+        page,
+        limit,
+      }).toString(),
     ] as const,
   rankings: ({
     state,
@@ -95,7 +98,6 @@ export function useOverviewQuery({
       });
     },
     enabled: Boolean(accessToken),
-    placeholderData: (previousData) => previousData,
   });
 }
 
@@ -119,7 +121,6 @@ export function useOverviewTableQuery({
       });
     },
     enabled: Boolean(accessToken),
-    placeholderData: (previousData) => previousData,
   });
 }
 
@@ -163,7 +164,6 @@ export function useOverviewFilterOptionsQuery({
       });
     },
     enabled: Boolean(accessToken) && enabled,
-    placeholderData: (previousData) => previousData,
   });
 }
 
@@ -211,7 +211,6 @@ export function useOverviewFilterOptionsInfiniteQuery({
       return loadedCount < lastPage.total ? lastPage.page + 1 : undefined;
     },
     enabled: Boolean(accessToken) && enabled,
-    placeholderData: (previousData) => previousData,
   });
 }
 

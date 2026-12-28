@@ -3,6 +3,7 @@ import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import type { OverviewFilterState } from "@/lib/overview/overview-url-state";
 import {
   buildProductsBaseSearchParams,
+  buildProductsFilterOptionsSearchParams,
   buildProductsTableSearchParams,
   getProductsDashboardRequest,
   getProductsFilterOptionsRequest,
@@ -48,11 +49,13 @@ export const productsQueryKeys = {
     [
       "products",
       "filter-options",
-      dimension,
-      search,
-      page,
-      limit,
-      buildProductsBaseSearchParams(state).toString(),
+      buildProductsFilterOptionsSearchParams({
+        state,
+        dimension,
+        search,
+        page,
+        limit,
+      }).toString(),
     ] as const,
   rankings: ({
     state,
@@ -95,7 +98,6 @@ export function useProductsDashboardQuery({
       });
     },
     enabled: Boolean(accessToken),
-    placeholderData: (previousData) => previousData,
   });
 }
 
@@ -119,7 +121,6 @@ export function useProductsTableQuery({
       });
     },
     enabled: Boolean(accessToken),
-    placeholderData: (previousData) => previousData,
   });
 }
 
@@ -167,7 +168,6 @@ export function useProductsFilterOptionsInfiniteQuery({
       return loadedCount < lastPage.total ? lastPage.page + 1 : undefined;
     },
     enabled: Boolean(accessToken) && enabled,
-    placeholderData: (previousData) => previousData,
   });
 }
 

@@ -138,6 +138,48 @@ export function buildProductsBaseSearchParams(
   return params;
 }
 
+export function buildProductsFilterOptionsSearchParams({
+  state,
+  dimension,
+  search,
+  page = 1,
+  limit = 10,
+}: {
+  state: OverviewFilterState;
+  dimension: ProductsFilterOptionsDimension;
+  search?: string;
+  page?: number;
+  limit?: number;
+}) {
+  const params = buildProductsBaseSearchParams(state);
+  const dimensionParams: Record<ProductsFilterOptionsDimension, string> = {
+    buyers: "buyerTaxNumbers",
+    suppliers: "supplierTaxNumbers",
+    buyerRegions: "buyerRegionCodes",
+    products: "products",
+    uktzed: "uktzed",
+  };
+
+  [
+    "dateFrom",
+    "dateTo",
+    "comparisonMode",
+    "compareDateFrom",
+    "compareDateTo",
+    "timeGrain",
+  ].forEach((key) => params.delete(key));
+  params.delete(dimensionParams[dimension]);
+  params.set("dimension", dimension);
+  params.set("page", String(page));
+  params.set("limit", String(limit));
+
+  if (search?.trim()) {
+    params.set("search", search.trim());
+  }
+
+  return params;
+}
+
 export function buildProductsTableSearchParams(
   state: OverviewFilterState,
 ): URLSearchParams {
@@ -220,14 +262,13 @@ export async function getProductsFilterOptionsRequest({
   limit?: number;
   accessToken: string;
 }): Promise<ProductsFilterOptionsResponse> {
-  const params = buildProductsBaseSearchParams(state);
-  params.set("dimension", dimension);
-  params.set("page", String(page));
-  params.set("limit", String(limit));
-
-  if (search?.trim()) {
-    params.set("search", search.trim());
-  }
+  const params = buildProductsFilterOptionsSearchParams({
+    state,
+    dimension,
+    search,
+    page,
+    limit,
+  });
 
   return requestJson<ProductsFilterOptionsResponse>({
     path: buildRequestPath("/api/analytics/products/filter-options", params),

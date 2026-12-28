@@ -5,6 +5,7 @@ import {
   BadgeCheckIcon,
   InfoIcon,
   TriangleAlertIcon,
+  type LucideIcon,
 } from "lucide-react";
 
 import { cn } from "@/lib/utils";
@@ -37,6 +38,7 @@ type AuthInlineMessageProps = {
   children: ReactNode;
   variant?: keyof typeof messageVariants;
   className?: string;
+  icon?: LucideIcon;
 };
 
 export function AuthInlineMessage({
@@ -44,9 +46,10 @@ export function AuthInlineMessage({
   children,
   variant = "info",
   className,
+  icon,
 }: AuthInlineMessageProps) {
   const config = messageVariants[variant];
-  const Icon = config.icon;
+  const Icon = icon ?? config.icon;
 
   return (
     <div

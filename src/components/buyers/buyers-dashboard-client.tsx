@@ -1,6 +1,13 @@
 "use client";
 
-import { startTransition, useEffect, useMemo, useRef, useState } from "react";
+import {
+  startTransition,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { flushSync } from "react-dom";
 import { useMutation } from "@tanstack/react-query";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
@@ -13,6 +20,7 @@ import {
   exportThemeVariables,
 } from "@/lib/pdf/dashboard-pdf-export";
 import {
+  buildBuyersBaseSearchParams,
   exportBuyersRequest,
   getBuyersFilterOptionsRequest,
   type BuyersFilterOptionsDimension,
@@ -29,6 +37,11 @@ import {
   readPersistedBuyersFilterState,
   serializeBuyersSearchParams,
 } from "@/lib/buyers/buyers-url-state";
+import {
+  DASHBOARD_FILTER_NAVIGATION_DRILLDOWN,
+  DASHBOARD_FILTER_NAVIGATION_PARAM,
+  DASHBOARD_FILTER_NAVIGATION_SIDEBAR,
+} from "@/lib/overview/overview-drilldown";
 import type {
   OverviewFilterState,
   OverviewFilterValues,
@@ -42,8 +55,20 @@ type BuyersPrintFilterLabels = {
   suppliers: Record<string, string>;
 };
 
-function createUrl(pathname: string, state: OverviewFilterState) {
+function createUrl(
+  pathname: string,
+  state: OverviewFilterState,
+  preserveDrilldownContext = false,
+) {
   const params = serializeBuyersSearchParams(state);
+
+  if (preserveDrilldownContext) {
+    params.set(
+      DASHBOARD_FILTER_NAVIGATION_PARAM,
+      DASHBOARD_FILTER_NAVIGATION_DRILLDOWN,
+    );
+  }
+
   const queryString = params.toString();
 
   return queryString ? `${pathname}?${queryString}` : pathname;
@@ -106,20 +131,37 @@ export function BuyersDashboardClient() {
     [searchParams],
   );
   const searchParamsString = searchParams.toString();
+  const navigationSource = searchParams.get(DASHBOARD_FILTER_NAVIGATION_PARAM);
+  const isSidebarNavigation =
+    navigationSource === DASHBOARD_FILTER_NAVIGATION_SIDEBAR;
+  const isDrilldownNavigation =
+    navigationSource === DASHBOARD_FILTER_NAVIGATION_DRILLDOWN;
   const persistedState = useMemo(
     () =>
-      typeof window !== "undefined" && !searchParamsString
+      typeof window !== "undefined" &&
+      (!searchParamsString || isSidebarNavigation)
         ? readPersistedBuyersFilterState()
         : null,
-    [searchParamsString],
+    [isSidebarNavigation, searchParamsString],
   );
   const state = persistedState ?? parsedState;
-
-  useEffect(() => {
-    persistBuyersFilterState(state);
+  const currentStateRef = useRef(state);
+  useLayoutEffect(() => {
+    currentStateRef.current = state;
   }, [state]);
 
   useEffect(() => {
+    if (isSidebarNavigation) {
+      const targetUrl = persistedState
+        ? createUrl(pathname, persistedState)
+        : pathname;
+
+      startTransition(() => {
+        router.replace(targetUrl, { scroll: false });
+      });
+      return;
+    }
+
     if (searchParamsString || !persistedState) {
       return;
     }
@@ -129,7 +171,13 @@ export function BuyersDashboardClient() {
         scroll: false,
       });
     });
-  }, [pathname, persistedState, router, searchParamsString]);
+  }, [
+    isSidebarNavigation,
+    pathname,
+    persistedState,
+    router,
+    searchParamsString,
+  ]);
 
   const dashboardQuery = useBuyersDashboardQuery({
     state,
@@ -150,18 +198,40 @@ export function BuyersDashboardClient() {
       suppliers: {},
     });
   const exportMutation = useMutation({
-    mutationFn: async (format: OverviewExportFormat) => {
+    mutationFn: async ({
+      format,
+      exportState,
+    }: {
+      format: OverviewExportFormat;
+      exportState: OverviewFilterState;
+      scopeKey: string;
+    }) => {
       if (!accessToken) {
         throw new Error("Authentication required.");
       }
+      if (
+        exportState.buyerTaxNumbers.length === 0 &&
+        exportState.buyerRegionCodes.length === 0
+      ) {
+        throw new Error("Select a buyer or buyer region before exporting.");
+      }
 
       return exportBuyersRequest({
-        state,
+        state: exportState,
         format,
         accessToken,
       });
     },
-    onSuccess: ({ blob, fileName }) => {
+    onSuccess: ({ blob, fileName }, variables) => {
+      if (
+        (currentStateRef.current.buyerTaxNumbers.length === 0 &&
+          currentStateRef.current.buyerRegionCodes.length === 0) ||
+        buildBuyersBaseSearchParams(currentStateRef.current).toString() !==
+          variables.scopeKey
+      ) {
+        return;
+      }
+
       const objectUrl = URL.createObjectURL(blob);
       const anchor = document.createElement("a");
       anchor.href = objectUrl;
@@ -176,12 +246,23 @@ export function BuyersDashboardClient() {
     },
   });
 
-  function replaceState(nextState: OverviewFilterState) {
+  function replaceState(
+    nextState: OverviewFilterState,
+    preserveDrilldownContext = false,
+  ) {
     const normalizedState = normalizeBuyersFilterState(nextState);
-    persistBuyersFilterState(normalizedState);
+    const keepDrilldownContext =
+      preserveDrilldownContext && isDrilldownNavigation;
+
+    if (!keepDrilldownContext) {
+      persistBuyersFilterState(normalizedState);
+    }
 
     startTransition(() => {
-      router.replace(createUrl(pathname, normalizedState), { scroll: false });
+      router.replace(
+        createUrl(pathname, normalizedState, keepDrilldownContext),
+        { scroll: false },
+      );
     });
   }
 
@@ -197,13 +278,16 @@ export function BuyersDashboardClient() {
   }
 
   function updateTableState(patch: Partial<OverviewTableState>) {
-    replaceState({
-      ...state,
-      table: {
-        ...state.table,
-        ...patch,
+    replaceState(
+      {
+        ...state,
+        table: {
+          ...state.table,
+          ...patch,
+        },
       },
-    });
+      true,
+    );
   }
 
   function resetFilters() {
@@ -211,14 +295,38 @@ export function BuyersDashboardClient() {
   }
 
   async function exportPdf() {
-    if (!exportReportRef.current || isPdfExportPending || !accessToken) {
+    const exportState = currentStateRef.current;
+    const scopeKey = buildBuyersBaseSearchParams(exportState).toString();
+
+    if (
+      !exportReportRef.current ||
+      isPdfExportPending ||
+      !accessToken ||
+      (exportState.buyerTaxNumbers.length === 0 &&
+        exportState.buyerRegionCodes.length === 0) ||
+      !dashboardQuery.data ||
+      dashboardQuery.isFetching
+    ) {
       return;
     }
 
     setIsPdfExportPending(true);
 
     try {
-      const resolvedLabels = await resolveFilterLabels(state, accessToken);
+      const resolvedLabels = await resolveFilterLabels(
+        exportState,
+        accessToken,
+      );
+
+      if (
+        (currentStateRef.current.buyerTaxNumbers.length === 0 &&
+          currentStateRef.current.buyerRegionCodes.length === 0) ||
+        buildBuyersBaseSearchParams(currentStateRef.current).toString() !==
+          scopeKey ||
+        dashboardQuery.isFetching
+      ) {
+        return;
+      }
 
       flushSync(() => {
         setPrintFilterLabels(resolvedLabels);
@@ -226,7 +334,10 @@ export function BuyersDashboardClient() {
 
       await exportDashboardPdf({
         exportNode: exportReportRef.current,
-        fileName: `buyers-report-${state.dateFrom}-${state.dateTo}.pdf`,
+        fileName: `buyers-report-${exportState.dateFrom}-${exportState.dateTo}.pdf`,
+        isCurrentScope: () =>
+          buildBuyersBaseSearchParams(currentStateRef.current).toString() ===
+          scopeKey,
       });
     } finally {
       setIsPdfExportPending(false);
@@ -256,8 +367,20 @@ export function BuyersDashboardClient() {
           void tableQuery.refetch();
         }}
         onExport={(format) => {
+          const exportState = currentStateRef.current;
+          if (
+            exportState.buyerTaxNumbers.length === 0 &&
+            exportState.buyerRegionCodes.length === 0
+          ) {
+            return;
+          }
+
           setPendingExportFormat(format);
-          exportMutation.mutate(format);
+          exportMutation.mutate({
+            format,
+            exportState,
+            scopeKey: buildBuyersBaseSearchParams(exportState).toString(),
+          });
         }}
         isExportPending={exportMutation.isPending}
         pendingExportFormat={pendingExportFormat}

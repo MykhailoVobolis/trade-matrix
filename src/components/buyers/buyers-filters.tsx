@@ -1,6 +1,13 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   CalendarRangeIcon,
   ChevronDownIcon,
@@ -10,6 +17,10 @@ import {
 } from "lucide-react";
 
 import { OverviewSearchableMultiSelect } from "@/components/overview/overview-searchable-multi-select";
+import {
+  usePersistedFilterSearch,
+  useProductSearchTerms,
+} from "@/components/overview/use-persisted-filter-search";
 import { Button } from "@/components/ui/button";
 import { Calendar } from "@/components/ui/calendar";
 import {
@@ -28,7 +39,10 @@ import type {
   OverviewFilterState,
   OverviewFilterValues,
 } from "@/lib/overview/overview-url-state";
-import { getBuyersFilterOptionsRequest } from "@/lib/buyers/buyers-api";
+import {
+  buildBuyersFilterOptionsSearchParams,
+  getBuyersFilterOptionsRequest,
+} from "@/lib/buyers/buyers-api";
 import { useBuyersFilterOptionsInfiniteQuery } from "@/lib/buyers/buyers-query";
 
 type FilterDimension =
@@ -36,17 +50,17 @@ type FilterDimension =
 
 const dependentFilters = [
   {
+    key: "buyerRegionCodes",
+    label: "Регіон покупця",
+    placeholder: "Усі регіони",
+    dimension: "buyerRegions",
+  },
+  {
     key: "supplierTaxNumbers",
     label: "Постачальник",
     placeholder: "Усі постачальники",
     dimension: "suppliers",
     popupMinWidth: 560,
-  },
-  {
-    key: "buyerRegionCodes",
-    label: "Регіон покупця",
-    placeholder: "Усі регіони",
-    dimension: "buyerRegions",
   },
   {
     key: "uktzed",
@@ -64,6 +78,7 @@ const dependentFilters = [
 ] as const;
 
 const buyersFilterLabelStorageKeyPrefix = "buyers-filter-labels";
+const buyersFilterSearchStorageKeyPrefix = "buyers-filter-search";
 
 function getFilterLabelStorageKey(dimension: FilterDimension) {
   return `${buyersFilterLabelStorageKeyPrefix}:${dimension}`;
@@ -273,12 +288,17 @@ function BuyersFilterField({
   onUpdateFilters: (patch: Partial<OverviewFilterValues>) => void;
 }) {
   const selectedValues = state[filterKey];
-  const [searchValue, setSearchValue] = useState("");
+  const [searchValue, setSearchValue] = usePersistedFilterSearch(
+    `${buyersFilterSearchStorageKeyPrefix}:${dimension}`,
+    selectedValues.length > 0,
+  );
   const [labelCache, setLabelCache] = useState<Record<string, string>>(() =>
     readFilterLabelCache(dimension),
   );
   const debouncedSearchValue = useDebouncedValue(searchValue, 350);
   const hasSelectedBuyers = state.buyerTaxNumbers.length > 0;
+  const hasFilterContext =
+    hasSelectedBuyers || state.buyerRegionCodes.length > 0;
   const optionsState = useMemo(
     () => ({
       ...state,
@@ -286,26 +306,90 @@ function BuyersFilterField({
     }),
     [filterKey, state],
   );
+  const productSearchScopeKey = buildBuyersFilterOptionsSearchParams({
+    state,
+    dimension: "products",
+    page: 1,
+    limit: 50,
+  }).toString();
+  const {
+    searchTerms: productSearchTerms,
+    options: productSearchOptions,
+    addSearchTerm: addProductSearchTerm,
+    removeSearchTerm: removeProductSearchTerm,
+    removeEmptySearchTerms: removeEmptyProductSearchTerms,
+    clearSearchTerms: clearProductSearchTerms,
+  } = useProductSearchTerms(
+    "buyers",
+    productSearchScopeKey,
+    dimension === "products",
+  );
   const optionsQuery = useBuyersFilterOptionsInfiniteQuery({
     state: optionsState,
     dimension,
     search: debouncedSearchValue,
     limit: 50,
     accessToken,
-    enabled: dimension === "buyers" || hasSelectedBuyers,
+    enabled:
+      (dimension === "buyers" ||
+        dimension === "buyerRegions" ||
+        hasFilterContext) &&
+      !(
+        dimension === "products" &&
+        !searchValue.trim() &&
+        productSearchTerms.length > 0
+      ),
   });
+  const optionsScopeKey = buildBuyersFilterOptionsSearchParams({
+    state: optionsState,
+    dimension,
+    search: debouncedSearchValue,
+    page: 1,
+    limit: 50,
+  }).toString();
+  const optionsScopeKeyRef = useRef(optionsScopeKey);
+  useLayoutEffect(() => {
+    optionsScopeKeyRef.current = optionsScopeKey;
+  }, [optionsScopeKey]);
 
+  const showingProductSearchTerms =
+    dimension === "products" &&
+    productSearchTerms.length > 0 &&
+    !searchValue.trim();
+  const isOptionsPending =
+    !showingProductSearchTerms &&
+    (debouncedSearchValue !== searchValue || optionsQuery.isPlaceholderData);
+  const selectAllCount = showingProductSearchTerms
+    ? productSearchOptions.length
+    : !isOptionsPending
+      ? optionsQuery.data?.pages[0]?.total
+      : undefined;
   const optionItems = useMemo(
-    () => optionsQuery.data?.pages.flatMap((page) => page.items) ?? [],
-    [optionsQuery.data?.pages],
+    () =>
+      showingProductSearchTerms
+        ? productSearchOptions
+        : isOptionsPending
+          ? []
+          : (optionsQuery.data?.pages.flatMap((page) => page.items) ?? []),
+    [
+      showingProductSearchTerms,
+      productSearchOptions,
+      isOptionsPending,
+      optionsQuery.data?.pages,
+    ],
   );
+  const fetchNextOptionsPage = optionsQuery.fetchNextPage;
+  const hasNextOptionsPage = optionsQuery.hasNextPage ?? false;
 
   const selectedLabels = useMemo(() => {
     const labels: Record<string, string> = {};
 
     selectedValues.forEach((value) => {
       const matchedOption = optionItems.find((item) => item.value === value);
-      const resolvedLabel = matchedOption?.label ?? labelCache[value];
+      const resolvedLabel =
+        dimension === "buyerRegions" && value.toLowerCase() === "unknown"
+          ? "Не визначено"
+          : (matchedOption?.label ?? labelCache[value]);
 
       if (resolvedLabel) {
         labels[value] = resolvedLabel;
@@ -313,7 +397,7 @@ function BuyersFilterField({
     });
 
     return labels;
-  }, [labelCache, optionItems, selectedValues]);
+  }, [dimension, labelCache, optionItems, selectedValues]);
 
   const handleChange = useCallback(
     (values: string[]) => {
@@ -333,7 +417,6 @@ function BuyersFilterField({
         onUpdateFilters({
           buyerTaxNumbers: values,
           supplierTaxNumbers: [],
-          buyerRegionCodes: [],
           uktzed: [],
           products: [],
         });
@@ -343,9 +426,90 @@ function BuyersFilterField({
       onUpdateFilters({
         [filterKey]: values,
       } as Partial<OverviewFilterValues>);
+
+      if (dimension === "products") {
+        removeEmptyProductSearchTerms(values);
+
+        if (
+          searchValue.trim() &&
+          !optionsQuery.hasNextPage &&
+          optionItems.length > 0 &&
+          optionItems.every((item) => values.includes(item.value))
+        ) {
+          addProductSearchTerm(searchValue, optionItems);
+          setSearchValue("");
+        }
+      }
     },
-    [filterKey, onUpdateFilters, optionItems],
+    [
+      dimension,
+      filterKey,
+      onUpdateFilters,
+      optionItems,
+      optionsQuery.hasNextPage,
+      addProductSearchTerm,
+      removeEmptyProductSearchTerms,
+      searchValue,
+      setSearchValue,
+    ],
   );
+
+  const handleSelectAll = useCallback(async () => {
+    const requestedScopeKey = optionsScopeKey;
+    let allOptions = optionItems;
+    let hasNextPage = !showingProductSearchTerms && hasNextOptionsPage;
+
+    while (hasNextPage) {
+      const result = await fetchNextOptionsPage();
+
+      if (!result.data || result.isFetchNextPageError) {
+        throw result.error ?? new Error("Failed to load all filter options.");
+      }
+
+      if (optionsScopeKeyRef.current !== requestedScopeKey) {
+        throw new Error("Filter scope changed.");
+      }
+      allOptions = result.data.pages.flatMap((page) => page.items);
+      hasNextPage = result.hasNextPage;
+    }
+
+    if (optionsScopeKeyRef.current !== requestedScopeKey) {
+      throw new Error("Filter scope changed.");
+    }
+
+    const uniqueOptions = Array.from(
+      new Map(allOptions.map((option) => [option.value, option])).values(),
+    );
+
+    if (dimension === "products" && searchValue.trim()) {
+      addProductSearchTerm(searchValue, uniqueOptions);
+    }
+
+    setLabelCache((current) => {
+      const next = { ...current };
+      uniqueOptions.forEach((item) => {
+        next[item.value] = item.label;
+      });
+      return next;
+    });
+    handleChange([
+      ...new Set([
+        ...selectedValues,
+        ...uniqueOptions.map((item) => item.value),
+      ]),
+    ]);
+  }, [
+    fetchNextOptionsPage,
+    handleChange,
+    hasNextOptionsPage,
+    showingProductSearchTerms,
+    dimension,
+    optionItems,
+    optionsScopeKey,
+    addProductSearchTerm,
+    searchValue,
+    selectedValues,
+  ]);
 
   useEffect(() => {
     if (typeof window === "undefined") {
@@ -359,7 +523,11 @@ function BuyersFilterField({
   }, [dimension, labelCache]);
 
   useEffect(() => {
-    if (!accessToken || selectedValues.length === 0) {
+    if (
+      dimension === "products" ||
+      !accessToken ||
+      selectedValues.length === 0
+    ) {
       return;
     }
 
@@ -391,30 +559,34 @@ function BuyersFilterField({
         const exactMatch = response.items.find((item) => item.value === value);
         return exactMatch ? [value, exactMatch.label] : null;
       }),
-    ).then((resolvedEntries) => {
-      if (cancelled) {
-        return;
-      }
+    )
+      .then((resolvedEntries) => {
+        if (cancelled) {
+          return;
+        }
 
-      const nextEntries = resolvedEntries.filter(
-        (entry): entry is [string, string] =>
-          Array.isArray(entry) && entry.length === 2,
-      );
+        const nextEntries = resolvedEntries.filter(
+          (entry): entry is [string, string] =>
+            Array.isArray(entry) && entry.length === 2,
+        );
 
-      if (nextEntries.length === 0) {
-        return;
-      }
+        if (nextEntries.length === 0) {
+          return;
+        }
 
-      setLabelCache((current) => {
-        const next = { ...current };
+        setLabelCache((current) => {
+          const next = { ...current };
 
-        nextEntries.forEach(([value, label]) => {
-          next[value] = label;
+          nextEntries.forEach(([value, label]) => {
+            next[value] = label;
+          });
+
+          return next;
         });
-
-        return next;
+      })
+      .catch(() => {
+        // A missing label falls back to its filter value.
       });
-    });
 
     return () => {
       cancelled = true;
@@ -432,17 +604,54 @@ function BuyersFilterField({
     <OverviewSearchableMultiSelect
       label={label}
       placeholder={placeholder}
+      searchHint={
+        dimension === "buyers" || dimension === "suppliers"
+          ? "name-or-tax-number"
+          : dimension === "uktzed"
+            ? "uktzed-code"
+            : dimension === "buyerRegions"
+              ? "buyer-region"
+              : dimension === "products"
+                ? "product-name"
+                : undefined
+      }
       disabled={disabled}
       selectedValues={selectedValues}
       selectedLabels={selectedLabels}
       options={optionItems}
-      isLoading={optionsQuery.isLoading}
+      selectAllCount={selectAllCount}
+      isLoading={optionsQuery.isLoading || isOptionsPending}
       isError={Boolean(optionsQuery.error)}
       errorMessage={optionsQuery.error?.message}
       searchValue={searchValue}
       onSearchChange={setSearchValue}
+      isSearchPending={isOptionsPending}
+      searchTerms={
+        dimension === "products"
+          ? productSearchTerms.map((entry) => entry.term)
+          : []
+      }
+      onRemoveSearchTerm={
+        dimension === "products"
+          ? (term) => {
+              handleChange(removeProductSearchTerm(term, selectedValues));
+            }
+          : undefined
+      }
+      onClearSearchTerms={
+        dimension === "products" ? clearProductSearchTerms : undefined
+      }
+      clearSearchOnSelectAll={dimension === "products"}
       onChange={handleChange}
-      hasMore={optionsQuery.hasNextPage}
+      selectAllWithoutSearch={dimension === "buyerRegions"}
+      onSelectAll={
+        dimension === "products" ||
+        dimension === "uktzed" ||
+        dimension === "buyerRegions"
+          ? handleSelectAll
+          : undefined
+      }
+      hasMore={showingProductSearchTerms ? false : optionsQuery.hasNextPage}
       isLoadingMore={optionsQuery.isFetchingNextPage}
       popupMinWidth={popupMinWidth}
       onLoadMore={() => {
@@ -470,6 +679,8 @@ export function BuyersFilters({
   isPdfExportDisabled?: boolean;
 }) {
   const hasSelectedBuyers = state.buyerTaxNumbers.length > 0;
+  const hasSelectedBuyerRegions = state.buyerRegionCodes.length > 0;
+  const hasFilterContext = hasSelectedBuyers || hasSelectedBuyerRegions;
   const hasActiveFilters =
     state.buyerTaxNumbers.length > 0 ||
     state.supplierTaxNumbers.length > 0 ||
@@ -595,7 +806,7 @@ export function BuyersFilters({
             popupMinWidth={
               "popupMinWidth" in filter ? filter.popupMinWidth : undefined
             }
-            disabled={!hasSelectedBuyers}
+            disabled={!hasFilterContext && filter.key !== "buyerRegionCodes"}
             state={state}
             accessToken={accessToken}
             onUpdateFilters={onUpdateFilters}
@@ -605,7 +816,9 @@ export function BuyersFilters({
 
       {!hasSelectedBuyers ? (
         <div className="rounded-lg border border-border/70 bg-muted/10 px-4 py-3 text-sm text-muted-foreground">
-          Виберіть одного або кількох покупців, щоб відкрити решту фільтрів.
+          {hasSelectedBuyerRegions
+            ? "Аналітика, повні рейтинги та експорт враховують вибраний регіон."
+            : "Виберіть покупця або регіон, щоб переглянути аналітику й відкрити решту фільтрів."}
         </div>
       ) : null}
     </div>

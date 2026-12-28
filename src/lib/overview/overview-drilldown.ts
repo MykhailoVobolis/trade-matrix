@@ -5,6 +5,10 @@ import type {
 
 type DrilldownTarget = "buyers" | "suppliers" | "products" | "regions";
 
+export const DASHBOARD_FILTER_NAVIGATION_PARAM = "filterNavigation";
+export const DASHBOARD_FILTER_NAVIGATION_DRILLDOWN = "drilldown";
+export const DASHBOARD_FILTER_NAVIGATION_SIDEBAR = "sidebar";
+
 function appendMultiValue(
   params: URLSearchParams,
   key: string,
@@ -50,7 +54,6 @@ export function buildOverviewDrilldownHref({
   supplierTaxNumbers,
   products,
   buyerRegionCodes,
-  supplierRegionCodes,
 }: {
   state: OverviewFilterState;
   target: DrilldownTarget;
@@ -58,7 +61,6 @@ export function buildOverviewDrilldownHref({
   supplierTaxNumbers?: string[];
   products?: string[];
   buyerRegionCodes?: string[];
-  supplierRegionCodes?: string[];
 }) {
   const params = new URLSearchParams();
   const path =
@@ -69,6 +71,10 @@ export function buildOverviewDrilldownHref({
         : "/app/products";
 
   appendCommonFilters(params, state, state.timeGrain);
+  params.set(
+    DASHBOARD_FILTER_NAVIGATION_PARAM,
+    DASHBOARD_FILTER_NAVIGATION_DRILLDOWN,
+  );
 
   appendMultiValue(params, "uktzed", state.uktzed);
 
@@ -76,8 +82,8 @@ export function buildOverviewDrilldownHref({
     appendMultiValue(params, "products", products ?? state.products);
     appendMultiValue(
       params,
-      "supplierRegionCodes",
-      supplierRegionCodes ?? buyerRegionCodes ?? state.buyerRegionCodes,
+      "buyerRegionCodes",
+      buyerRegionCodes ?? state.buyerRegionCodes,
     );
     appendMultiValue(
       params,

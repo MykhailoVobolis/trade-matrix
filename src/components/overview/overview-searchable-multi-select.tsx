@@ -24,6 +24,8 @@ import {
 type OverviewSearchableMultiSelectProps = {
   label: string;
   placeholder: string;
+  searchHint?:
+    "name-or-tax-number" | "uktzed-code" | "buyer-region" | "product-name";
   disabled?: boolean;
   selectedValues: string[];
   selectedLabels?: Record<string, string>;
@@ -37,6 +39,14 @@ type OverviewSearchableMultiSelectProps = {
   hasMore?: boolean;
   isLoadingMore?: boolean;
   onLoadMore?: () => void;
+  isSearchPending?: boolean;
+  selectAllCount?: number;
+  searchTerms?: string[];
+  onRemoveSearchTerm?: (term: string) => void;
+  onClearSearchTerms?: () => void;
+  clearSearchOnSelectAll?: boolean;
+  onSelectAll?: () => Promise<void>;
+  selectAllWithoutSearch?: boolean;
   popupMinWidth?: number;
 };
 
@@ -63,6 +73,7 @@ function getTriggerLabel({
 export function OverviewSearchableMultiSelect({
   label,
   placeholder,
+  searchHint,
   disabled = false,
   selectedValues,
   selectedLabels,
@@ -76,9 +87,19 @@ export function OverviewSearchableMultiSelect({
   hasMore = false,
   isLoadingMore = false,
   onLoadMore,
+  isSearchPending = false,
+  selectAllCount,
+  searchTerms = [],
+  onRemoveSearchTerm,
+  onClearSearchTerms,
+  clearSearchOnSelectAll = false,
+  onSelectAll,
+  selectAllWithoutSearch = false,
   popupMinWidth = 340,
 }: OverviewSearchableMultiSelectProps) {
   const [isOpen, setIsOpen] = useState(false);
+  const [isSelectingAll, setIsSelectingAll] = useState(false);
+  const [selectAllError, setSelectAllError] = useState<string | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const popupRef = useRef<HTMLDivElement | null>(null);
@@ -96,6 +117,14 @@ export function OverviewSearchableMultiSelect({
       map.set(option.value, option);
     });
 
+    if (searchValue.trim()) {
+      return Array.from(map.values());
+    }
+
+    if (searchHint === "product-name") {
+      return Array.from(map.values());
+    }
+
     selectedValues.forEach((value) => {
       if (!map.has(value)) {
         map.set(value, {
@@ -106,19 +135,53 @@ export function OverviewSearchableMultiSelect({
     });
 
     return Array.from(map.values());
-  }, [options, selectedLabels, selectedValues]);
+  }, [options, searchHint, searchValue, selectedLabels, selectedValues]);
   const triggerLabel = getTriggerLabel({
     selectedValues,
     selectedLabels,
     placeholder,
   });
   const isPopupOpen = isOpen && !disabled;
+  const hasSearchTerms = Boolean(searchValue.trim() || searchTerms.length > 0);
+  const showSelectAll = hasSearchTerms || selectAllWithoutSearch;
+  const canSelectAll = Boolean(
+    onSelectAll &&
+    showSelectAll &&
+    options.length > 0 &&
+    !isLoading &&
+    !isLoadingMore &&
+    !isSearchPending &&
+    !isSelectingAll &&
+    (hasMore ||
+      options.some((option) => !selectedValues.includes(option.value)) ||
+      (clearSearchOnSelectAll && searchValue.trim().length > 0)),
+  );
+
+  const handleSelectAll = async () => {
+    if (!onSelectAll || !canSelectAll) {
+      return;
+    }
+
+    setIsSelectingAll(true);
+    setSelectAllError(null);
+
+    try {
+      await onSelectAll();
+      if (clearSearchOnSelectAll) {
+        onSearchChange("");
+      }
+    } catch {
+      setSelectAllError("Не вдалося завантажити всі результати пошуку.");
+    } finally {
+      setIsSelectingAll(false);
+    }
+  };
 
   useEffect(() => {
-    if (!isPopupOpen) {
+    if (!isPopupOpen && selectedValues.length === 0) {
       onSearchChange("");
     }
-  }, [isPopupOpen, onSearchChange]);
+  }, [isPopupOpen, onSearchChange, selectedValues.length]);
 
   useEffect(() => {
     if (!isPopupOpen) {
@@ -216,6 +279,9 @@ export function OverviewSearchableMultiSelect({
             return;
           }
 
+          if (!isOpen) {
+          }
+
           setIsOpen((open) => !open);
         }}
         className="block w-full text-left"
@@ -245,13 +311,72 @@ export function OverviewSearchableMultiSelect({
                 width: popupStyle.width,
               }}
             >
-              <Command className="rounded-lg!">
-                <CommandInput
-                  value={searchValue}
-                  onValueChange={onSearchChange}
-                  placeholder={`Пошук: ${label.toLowerCase()}...`}
-                />
-                <CommandList ref={listRef} onScroll={handleListScroll}>
+              <Command shouldFilter={false} className="rounded-lg!">
+                <div className="relative">
+                  <CommandInput
+                    value={searchValue}
+                    disabled={isSelectingAll}
+                    className={searchValue ? "pr-8" : undefined}
+                    onValueChange={(value) => {
+                      setSelectAllError(null);
+                      onSearchChange(value);
+                    }}
+                    placeholder={
+                      searchHint === "name-or-tax-number"
+                        ? "Пошук за назвою або ЄДРПОУ..."
+                        : searchHint === "uktzed-code"
+                          ? "Пошук за кодом УКТЗЕД..."
+                          : searchHint === "buyer-region"
+                            ? "Пошук за регіоном покупця..."
+                            : searchHint === "product-name"
+                              ? "Пошук за назвою продукту/номенклатури..."
+                              : `Пошук: ${label.toLowerCase()}...`
+                    }
+                  />
+                  {searchValue ? (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-xs"
+                      aria-label="Очистити пошук"
+                      title="Очистити пошук"
+                      disabled={isSelectingAll}
+                      className="absolute right-2 top-[calc(50%+2px)] -translate-y-1/2 text-muted-foreground"
+                      onClick={() => {
+                        setSelectAllError(null);
+                        onSearchChange("");
+                      }}
+                    >
+                      <XIcon />
+                    </Button>
+                  ) : null}
+                </div>
+                {searchTerms.length > 0 ? (
+                  <div className="mt-3 flex flex-wrap items-center gap-2 px-3 pb-2">
+                    <span className="text-xs text-muted-foreground">
+                      Запити:
+                    </span>
+                    {searchTerms.map((term) => (
+                      <Button
+                        key={term}
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        className="h-7 gap-1 px-2 text-xs"
+                        aria-label={`Прибрати запит ${term}`}
+                        onClick={() => onRemoveSearchTerm?.(term)}
+                      >
+                        {term}
+                        <XIcon />
+                      </Button>
+                    ))}
+                  </div>
+                ) : null}
+                <CommandList
+                  ref={listRef}
+                  onScroll={handleListScroll}
+                  className={isSelectingAll ? "pointer-events-none" : undefined}
+                >
                   {isLoading ? (
                     <div className="flex items-center gap-2 px-3 py-6 text-sm text-muted-foreground">
                       <LoaderCircleIcon className="size-4 animate-spin" />
@@ -300,6 +425,14 @@ export function OverviewSearchableMultiSelect({
                                   text={option.label}
                                   className="block whitespace-normal break-words leading-snug"
                                 />
+                                {searchHint === "name-or-tax-number" ? (
+                                  <span className="mt-1 block text-xs text-muted-foreground">
+                                    ЄДРПОУ:{" "}
+                                    {option.value === "0"
+                                      ? "Неплатник"
+                                      : option.value}
+                                  </span>
+                                ) : null}
                               </span>
                             </CommandItem>
                           );
@@ -325,20 +458,57 @@ export function OverviewSearchableMultiSelect({
                 </CommandList>
               </Command>
 
-              <div className="flex items-center justify-between gap-2 border-t border-border/70 p-3">
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  disabled={selectedValues.length === 0}
-                  onClick={() => onChange([])}
-                >
-                  <XIcon />
-                  Очистити
-                </Button>
-                <span className="text-xs text-muted-foreground">
-                  {selectedValues.length} обрано
-                </span>
+              <div className="space-y-1 border-t border-border/70 p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      disabled={
+                        (selectedValues.length === 0 &&
+                          searchTerms.length === 0) ||
+                        isSelectingAll
+                      }
+                      onClick={() => {
+                        onChange([]);
+                        onClearSearchTerms?.();
+                      }}
+                    >
+                      <XIcon />
+                      Очистити
+                    </Button>
+                    {onSelectAll && showSelectAll && options.length > 0 ? (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        title="Обрати всі результати пошуку"
+                        disabled={!canSelectAll}
+                        onClick={() => void handleSelectAll()}
+                      >
+                        {isSelectingAll ? (
+                          <LoaderCircleIcon className="animate-spin" />
+                        ) : (
+                          <CheckIcon />
+                        )}
+                        {isSelectingAll
+                          ? "Завантажуємо..."
+                          : selectAllCount === undefined
+                            ? "Обрати всі"
+                            : `Обрати всі ${selectAllCount.toLocaleString("uk-UA")}`}
+                      </Button>
+                    ) : null}
+                  </div>
+                  <span className="text-xs text-muted-foreground">
+                    {selectedValues.length} обрано
+                  </span>
+                </div>
+                {selectAllError ? (
+                  <p className="px-1 text-xs text-destructive" role="alert">
+                    {selectAllError}
+                  </p>
+                ) : null}
               </div>
             </div>,
             document.body,

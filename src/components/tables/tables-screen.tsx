@@ -1,12 +1,22 @@
 "use client";
 
-import { useDeferredValue, useRef, useState } from "react";
+import {
+  startTransition,
+  useCallback,
+  useDeferredValue,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertCircleIcon,
   CheckCircle2Icon,
   ChevronLeftIcon,
   ChevronRightIcon,
+  Clock3Icon,
   CloudUploadIcon,
   DatabaseIcon,
   FileSpreadsheetIcon,
@@ -18,20 +28,35 @@ import {
 } from "lucide-react";
 
 import { useAuthSessionStore } from "@/lib/auth/auth-session-store";
+import { ApiError } from "@/lib/api/http-client";
 import {
+  getRegistryImportPollingInterval,
+  getRegistryImportBatchQueryOptions,
+  getRegistryImportStatsQueryKey,
+  getRegistryImportStatsQueryOptions,
+  invalidateRegistryImportAnalyticsQueries,
+} from "@/lib/tables/registry-import-query";
+import {
+  assessTablesUploadFiles,
   deleteRegistryImportRequest,
   getRegistryImportsRequest,
-  getRegistryImportStatsRequest,
   TABLE_UPLOAD_ACCEPT_ATTRIBUTE,
   prepareTablesUploadPayload,
-  validateTablesUploadFiles,
   type RegistryImportItem,
   type RegistryImportStats,
   type RegistryImportStatus,
+  type TablesUploadFileRejection,
   uploadRegistryImportsRequest,
 } from "@/lib/tables/tables-api";
+import {
+  formatMappingCountdown,
+  getRegistryMappingStatusAction,
+  formatMappingDeadline,
+  REGISTRY_IMPORT_RECOMMENDED_REQUIRED_HEADERS,
+} from "@/lib/tables/tables-mapping";
 import { cn } from "@/lib/utils";
 import { AuthInlineMessage } from "@/components/auth/auth-inline-message";
+import { RegistryImportMappingDialog } from "@/components/tables/registry-import-mapping-dialog";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -99,6 +124,13 @@ const statusOptions: Array<{
       "border-amber-200/80 bg-amber-50 text-amber-700 dark:border-amber-900/80 dark:bg-amber-950/40 dark:text-amber-300",
   },
   {
+    value: "awaiting_mapping",
+    label: "Потрібно зіставити колонки",
+    icon: Clock3Icon,
+    chipClassName:
+      "border-violet-200/80 bg-violet-50 text-violet-700 dark:border-violet-900/80 dark:bg-violet-950/40 dark:text-violet-300",
+  },
+  {
     value: "failed",
     label: "Помилка",
     icon: AlertCircleIcon,
@@ -107,7 +139,193 @@ const statusOptions: Array<{
   },
 ];
 
-const IMPORT_POLLING_INTERVAL_MS = 2_000;
+const tablesPageSizeOptions = [5, 10, 20] as const;
+const tablesPaginationStorageKey = "tables-pagination-preferences";
+const tablesPaginationChangeEvent = "tables-pagination-preferences-change";
+const defaultTablesPaginationPreferences = {
+  currentPage: 1,
+  pageSize: 5,
+} as const;
+const defaultTablesPaginationSnapshot = JSON.stringify(
+  defaultTablesPaginationPreferences,
+);
+
+type TablesPaginationPreferences = {
+  currentPage: number;
+  pageSize: (typeof tablesPageSizeOptions)[number];
+};
+
+function isTablesPageSize(
+  value: unknown,
+): value is (typeof tablesPageSizeOptions)[number] {
+  return tablesPageSizeOptions.some((option) => option === value);
+}
+
+function getTablesPaginationSnapshot() {
+  try {
+    return (
+      window.localStorage.getItem(tablesPaginationStorageKey) ??
+      defaultTablesPaginationSnapshot
+    );
+  } catch {
+    return defaultTablesPaginationSnapshot;
+  }
+}
+
+function getServerTablesPaginationSnapshot() {
+  return defaultTablesPaginationSnapshot;
+}
+
+function parseTablesPaginationSnapshot(
+  snapshot: string,
+): TablesPaginationPreferences {
+  try {
+    const parsedValue: unknown = JSON.parse(snapshot);
+    if (!parsedValue || typeof parsedValue !== "object") {
+      return defaultTablesPaginationPreferences;
+    }
+
+    const preferences = parsedValue as Record<string, unknown>;
+
+    return {
+      currentPage:
+        typeof preferences.currentPage === "number" &&
+        Number.isSafeInteger(preferences.currentPage) &&
+        preferences.currentPage > 0
+          ? preferences.currentPage
+          : defaultTablesPaginationPreferences.currentPage,
+      pageSize: isTablesPageSize(preferences.pageSize)
+        ? preferences.pageSize
+        : defaultTablesPaginationPreferences.pageSize,
+    };
+  } catch {
+    return defaultTablesPaginationPreferences;
+  }
+}
+
+function subscribeToTablesPagination(callback: () => void) {
+  window.addEventListener("storage", callback);
+  window.addEventListener(tablesPaginationChangeEvent, callback);
+
+  return () => {
+    window.removeEventListener("storage", callback);
+    window.removeEventListener(tablesPaginationChangeEvent, callback);
+  };
+}
+
+function saveTablesPaginationPreferences(
+  update:
+    | Partial<TablesPaginationPreferences>
+    | ((current: TablesPaginationPreferences) => TablesPaginationPreferences),
+) {
+  const current = parseTablesPaginationSnapshot(getTablesPaginationSnapshot());
+  const next =
+    typeof update === "function" ? update(current) : { ...current, ...update };
+
+  try {
+    window.localStorage.setItem(
+      tablesPaginationStorageKey,
+      JSON.stringify(next),
+    );
+    window.dispatchEvent(new Event(tablesPaginationChangeEvent));
+  } catch {}
+}
+
+function getHydratedSnapshot() {
+  return true;
+}
+
+function getServerHydratedSnapshot() {
+  return false;
+}
+
+type TablesUploadMutationResult = {
+  items: RegistryImportItem[];
+  rejectedFiles: TablesUploadFileRejection[];
+  submittedFileCount: number;
+  acceptedFileCount: number;
+};
+
+type TablesFeedback = {
+  variant: "info" | "success" | "error";
+  title: string;
+  message: string;
+  trackedImportIds?: string[];
+  trackingStartedAt?: number;
+};
+
+function formatUploadRejection(rejection: TablesUploadFileRejection) {
+  const reason =
+    rejection.reason === "file-too-large"
+      ? "перевищує 20 MiB"
+      : "має непідтримуване розширення";
+
+  return `${rejection.file.name}: ${reason}`;
+}
+
+function getUploadErrorMessage(error: unknown) {
+  if (error instanceof ApiError && error.status === 503) {
+    return "Зараз приймається інше завантаження. Спробуйте ще раз після його завершення.";
+  }
+
+  return error instanceof Error
+    ? error.message
+    : "Не вдалося завантажити файли.";
+}
+
+function getRegistryImportFailureMessage(item: RegistryImportItem) {
+  if (item.failureCode === "DUPLICATE_FILE") {
+    return "Файл із таким вмістом уже завантажено.";
+  }
+
+  if (item.failureCode === "MAPPING_EXPIRED") {
+    return "Час на зіставлення колонок минув. Завантажте файл ще раз, щоб розпочати новий імпорт.";
+  }
+
+  return item.errorMessage ?? "Backend позначив файл як помилковий.";
+}
+
+function getApiRowCount(value: unknown) {
+  if (typeof value === "number") {
+    return Number.isSafeInteger(value) && value >= 0 ? value : null;
+  }
+
+  if (typeof value === "string" && value.trim() !== "") {
+    const parsedValue = Number(value);
+    return Number.isSafeInteger(parsedValue) && parsedValue >= 0
+      ? parsedValue
+      : null;
+  }
+
+  return null;
+}
+
+const rowCountNumberFormatter = new Intl.NumberFormat("uk-UA");
+
+function getCompletedImportRowsMessage(item: RegistryImportItem) {
+  if (item.status !== "completed") {
+    return null;
+  }
+
+  const savedRowCount = getApiRowCount(item.savedRowCount);
+  const duplicateRowCount = getApiRowCount(item.duplicateRowCount);
+  const rowCount = getApiRowCount(item.rowCount);
+
+  if (savedRowCount === null || duplicateRowCount === null) {
+    return null;
+  }
+
+  if (
+    savedRowCount === 0 &&
+    rowCount !== null &&
+    rowCount > 0 &&
+    duplicateRowCount === rowCount
+  ) {
+    return `Усі ${rowCountNumberFormatter.format(duplicateRowCount)} рядків уже були в базі; нових записів не додано`;
+  }
+
+  return null;
+}
 
 function getStatusMeta(status: RegistryImportStatus) {
   return (
@@ -141,6 +359,47 @@ function formatImportFileSize(record: RegistryImportItem) {
   }
 
   return "Unknown";
+}
+
+function RegistryImportMappingExpiry({
+  item,
+  dataUpdatedAt,
+}: {
+  item: RegistryImportItem;
+  dataUpdatedAt: number;
+}) {
+  const [now, setNow] = useState(() => Date.now());
+
+  useEffect(() => {
+    const intervalId = window.setInterval(() => {
+      setNow(Date.now());
+    }, 1000);
+
+    return () => window.clearInterval(intervalId);
+  }, []);
+
+  if (!item.mappingExpiresAt) {
+    return null;
+  }
+
+  const remainingSeconds =
+    item.mappingRemainingSeconds === null ||
+    item.mappingRemainingSeconds === undefined
+      ? null
+      : Math.max(
+          0,
+          item.mappingRemainingSeconds -
+            Math.max(0, now - dataUpdatedAt) / 1000,
+        );
+
+  return (
+    <span className="block text-xs leading-5 text-muted-foreground">
+      Доступно до {formatMappingDeadline(item.mappingExpiresAt)}
+      {remainingSeconds === null
+        ? ""
+        : ` · залишилось ${formatMappingCountdown(remainingSeconds)}`}
+    </span>
+  );
 }
 
 function formatImportDate(value: string) {
@@ -234,23 +493,64 @@ function TableStatusBadge({ status }: { status: RegistryImportStatus }) {
 export function TablesScreen() {
   const queryClient = useQueryClient();
   const accessToken = useAuthSessionStore((state) => state.accessToken);
+  const sessionUserId = useAuthSessionStore(
+    (state) => state.currentUser?.id ?? null,
+  );
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [pendingDeletion, setPendingDeletion] =
     useState<RegistryImportItem | null>(null);
+  const [selectedMapping, setSelectedMapping] =
+    useState<RegistryImportItem | null>(null);
+  const [mappingStatusRecheckVersion, setMappingStatusRecheckVersion] =
+    useState(0);
   const [query, setQuery] = useState("");
   const deferredQuery = useDeferredValue(query);
   const [selectedStatus, setSelectedStatus] = useState<
     "all" | RegistryImportStatus
   >("all");
-  const [currentPage, setCurrentPage] = useState(1);
-  const [pageSize, setPageSize] = useState(5);
-  const [feedback, setFeedback] = useState<{
-    variant: "success" | "error";
-    title: string;
-    message: string;
+  const paginationSnapshot = useSyncExternalStore(
+    subscribeToTablesPagination,
+    getTablesPaginationSnapshot,
+    getServerTablesPaginationSnapshot,
+  );
+  const paginationPreferencesLoaded = useSyncExternalStore(
+    subscribeToTablesPagination,
+    getHydratedSnapshot,
+    getServerHydratedSnapshot,
+  );
+  const { currentPage, pageSize } =
+    parseTablesPaginationSnapshot(paginationSnapshot);
+  const [feedback, setFeedback] = useState<TablesFeedback | null>(null);
+
+  useEffect(() => {
+    if (
+      !feedback ||
+      feedback.variant === "error" ||
+      feedback.trackedImportIds?.length
+    ) {
+      return;
+    }
+
+    const timeoutId = window.setTimeout(() => {
+      setFeedback((current) => (current === feedback ? null : current));
+    }, 6_000);
+
+    return () => window.clearTimeout(timeoutId);
+  }, [feedback]);
+
+  const listFocusReconciliationRef = useRef<Promise<void> | null>(null);
+  const listSnapshotRef = useRef<{
+    querySignature: string;
+    dataUpdatedAt: number;
+    selectedMappingId: string | null;
+    selectedMappingWasListed: boolean;
   } | null>(null);
 
-  async function invalidateDatabaseDependentQueries() {
+  const invalidateAnalyticsQueries = useCallback(async () => {
+    await invalidateRegistryImportAnalyticsQueries(queryClient);
+  }, [queryClient]);
+
+  const invalidateImportQueries = useCallback(async () => {
     await Promise.all([
       queryClient.invalidateQueries({
         queryKey: ["registry-imports"],
@@ -258,44 +558,44 @@ export function TablesScreen() {
       queryClient.invalidateQueries({
         queryKey: ["registry-import-stats"],
       }),
-      queryClient.invalidateQueries({
-        queryKey: ["overview"],
-      }),
-      queryClient.invalidateQueries({
-        queryKey: ["suppliers"],
-      }),
-      queryClient.invalidateQueries({
-        queryKey: ["buyers"],
-      }),
-      queryClient.invalidateQueries({
-        queryKey: ["products"],
-      }),
     ]);
-  }
+  }, [queryClient]);
+
+  const invalidateDatabaseDependentQueries = useCallback(async () => {
+    await Promise.all([
+      invalidateImportQueries(),
+      invalidateAnalyticsQueries(),
+    ]);
+  }, [invalidateAnalyticsQueries, invalidateImportQueries]);
 
   const normalizedSearch = deferredQuery.trim();
+  const importsQueryKey = useMemo(
+    () =>
+      [
+        "registry-imports",
+        accessToken,
+        currentPage,
+        pageSize,
+        normalizedSearch,
+        selectedStatus,
+      ] as const,
+    [accessToken, currentPage, normalizedSearch, pageSize, selectedStatus],
+  );
+  const importsQueryKeySignature = JSON.stringify([
+    "registry-imports",
+    sessionUserId,
+    currentPage,
+    pageSize,
+    normalizedSearch,
+    selectedStatus,
+  ]);
   const selectedStatusLabel =
     selectedStatus === "all"
       ? "Усі статуси"
       : getStatusMeta(selectedStatus).label;
 
-  function shouldPollImports(stats?: RegistryImportStats) {
-    if (!stats) {
-      return false;
-    }
-
-    return stats.queuedCount > 0 || stats.processingCount > 0;
-  }
-
   const importsQuery = useQuery({
-    queryKey: [
-      "registry-imports",
-      accessToken,
-      currentPage,
-      pageSize,
-      normalizedSearch,
-      selectedStatus,
-    ],
+    queryKey: importsQueryKey,
     queryFn: () => {
       if (!accessToken) {
         throw new Error("Authentication required.");
@@ -309,32 +609,93 @@ export function TablesScreen() {
         status: selectedStatus === "all" ? undefined : selectedStatus,
       });
     },
-    enabled: Boolean(accessToken),
-    refetchInterval: () => {
-      const stats = queryClient.getQueryData<RegistryImportStats>([
-        "registry-import-stats",
-        accessToken,
-      ]);
+    enabled: Boolean(accessToken && paginationPreferencesLoaded),
+    refetchOnWindowFocus: false,
+    refetchIntervalInBackground: false,
+    refetchInterval: (query) => {
+      const stats = queryClient.getQueryData<RegistryImportStats>(
+        getRegistryImportStatsQueryKey(accessToken),
+      );
+      const observedStatuses =
+        query.state.data?.items.map((item) => item.status) ?? [];
 
-      return shouldPollImports(stats) ? IMPORT_POLLING_INTERVAL_MS : false;
+      return getRegistryImportPollingInterval(stats, observedStatuses);
     },
   });
 
   const statsQuery = useQuery({
-    queryKey: ["registry-import-stats", accessToken],
-    queryFn: () => {
-      if (!accessToken) {
-        throw new Error("Authentication required.");
+    ...getRegistryImportStatsQueryOptions(accessToken),
+    refetchInterval: false,
+  });
+  const refetchStats = statsQuery.refetch;
+
+  const hasActivityInCurrentList = Boolean(
+    importsQuery.data?.items.some(
+      (item) =>
+        item.status === "queued" ||
+        item.status === "processing" ||
+        item.status === "awaiting_mapping",
+    ),
+  );
+  const previousListActivityRef = useRef<{
+    accessToken: string | null;
+    hasActivity: boolean;
+  }>({ accessToken: null, hasActivity: false });
+
+  useEffect(() => {
+    const previous = previousListActivityRef.current;
+    const hadActivityForSession =
+      previous.accessToken === accessToken && previous.hasActivity;
+
+    previousListActivityRef.current = {
+      accessToken,
+      hasActivity: hasActivityInCurrentList,
+    };
+
+    if (accessToken && (hasActivityInCurrentList || hadActivityForSession)) {
+      void refetchStats({ cancelRefetch: false });
+    }
+  }, [
+    accessToken,
+    hasActivityInCurrentList,
+    importsQuery.dataUpdatedAt,
+    refetchStats,
+  ]);
+
+  const refetchImports = importsQuery.refetch;
+
+  useEffect(() => {
+    if (!accessToken) {
+      return;
+    }
+
+    const handleWindowFocus = () => {
+      if (listFocusReconciliationRef.current) {
+        return;
       }
 
-      return getRegistryImportStatsRequest({
-        accessToken,
-      });
-    },
-    enabled: Boolean(accessToken),
-    refetchInterval: (query) =>
-      shouldPollImports(query.state.data) ? IMPORT_POLLING_INTERVAL_MS : false,
-  });
+      const task = refetchImports({ cancelRefetch: false }).then(
+        () => undefined,
+      );
+
+      listFocusReconciliationRef.current = task;
+      void task.then(
+        () => {
+          if (listFocusReconciliationRef.current === task) {
+            listFocusReconciliationRef.current = null;
+          }
+        },
+        () => {
+          if (listFocusReconciliationRef.current === task) {
+            listFocusReconciliationRef.current = null;
+          }
+        },
+      );
+    };
+
+    window.addEventListener("focus", handleWindowFocus);
+    return () => window.removeEventListener("focus", handleWindowFocus);
+  }, [accessToken, refetchImports]);
 
   const uploadMutation = useMutation({
     mutationFn: async (files: File[]) => {
@@ -342,47 +703,101 @@ export function TablesScreen() {
         throw new Error("Authentication required.");
       }
 
-      const validationError = validateTablesUploadFiles(files);
+      const assessment = assessTablesUploadFiles(files);
 
-      if (validationError) {
+      if (!assessment.valid) {
         const validationMessages = {
-          "too-many-files": "Можно загрузить не более 10 файлов.",
-          "file-too-large": "Файл превышает максимальный размер 10 MB.",
+          "too-many-files": "Можна завантажити не більше 10 файлів.",
           "total-size-too-large":
-            "Общий размер файлов не должен превышать 50 MB.",
-          "unsupported-extension": "Разрешены только файлы .xlsx и .csv.",
-        } satisfies Record<typeof validationError, string>;
+            "Сумарний розмір файлів не має перевищувати 50 MiB.",
+        } satisfies Record<typeof assessment.requestError, string>;
 
-        throw new Error(validationMessages[validationError]);
+        throw new Error(validationMessages[assessment.requestError]);
       }
 
-      const preparedUpload = prepareTablesUploadPayload(files);
+      if (assessment.acceptedFiles.length === 0) {
+        return {
+          items: [],
+          rejectedFiles: assessment.rejectedFiles,
+          submittedFileCount: 0,
+          acceptedFileCount: 0,
+        } satisfies TablesUploadMutationResult;
+      }
 
-      return uploadRegistryImportsRequest({
+      const preparedUpload = prepareTablesUploadPayload(
+        assessment.acceptedFiles,
+      );
+
+      const response = await uploadRegistryImportsRequest({
         formData: preparedUpload.formData,
         accessToken,
       });
+
+      return {
+        items: response.items,
+        rejectedFiles: assessment.rejectedFiles,
+        submittedFileCount: assessment.acceptedFiles.length,
+        acceptedFileCount: response.items.filter(
+          (item) => item.status !== "failed",
+        ).length,
+      } satisfies TablesUploadMutationResult;
     },
-    onSuccess: async (response) => {
+    retry: false,
+    onSuccess: async (result) => {
       setSelectedStatus("all");
       setQuery("");
-      setCurrentPage(1);
+      saveTablesPaginationPreferences({ currentPage: 1 });
 
-      const failedItems = response.items.filter(
-        (item) => item.status === "failed" && item.errorMessage,
+      const failedItems = result.items.filter(
+        (item) => item.status === "failed",
       );
+      const failureMessages = [
+        ...result.rejectedFiles.map(formatUploadRejection),
+        ...failedItems.map(
+          (item) =>
+            `${item.fileName}: ${getRegistryImportFailureMessage(item)}`,
+        ),
+      ];
 
-      if (failedItems.length > 0) {
+      if (result.submittedFileCount > 0 || failureMessages.length > 0) {
         setFeedback({
-          variant: "error",
-          title: "Некоторые файлы не загружены",
-          message: failedItems
-            .map((item) => `${item.fileName}: ${item.errorMessage}`)
-            .join(" "),
+          variant: failureMessages.length > 0 ? "error" : "success",
+          title:
+            failureMessages.length > 0
+              ? "Результат завантаження"
+              : "Файли прийнято в обробку",
+          message: [
+            result.acceptedFileCount > 0
+              ? `${result.acceptedFileCount} файл(ів) передано на обробку.`
+              : result.submittedFileCount > 0
+                ? "Жоден файл не прийнято в обробку."
+                : "Жоден файл не передано на сервер.",
+            ...failureMessages,
+          ].join(" "),
+          trackedImportIds:
+            failureMessages.length === 0 && result.acceptedFileCount > 0
+              ? result.items
+                  .filter((item) => item.status !== "failed")
+                  .map((item) => item.id)
+              : undefined,
+          trackingStartedAt:
+            failureMessages.length === 0 && result.acceptedFileCount > 0
+              ? Date.now()
+              : undefined,
         });
       }
 
-      await invalidateDatabaseDependentQueries();
+      const invalidations: Promise<void>[] = [];
+
+      if (result.submittedFileCount > 0) {
+        invalidations.push(invalidateImportQueries());
+      }
+
+      if (result.acceptedFileCount > 0) {
+        invalidations.push(invalidateAnalyticsQueries());
+      }
+
+      await Promise.all(invalidations);
     },
   });
 
@@ -397,12 +812,14 @@ export function TablesScreen() {
         accessToken,
       });
     },
+    retry: false,
     onSuccess: async () => {
       if ((importsQuery.data?.items.length ?? 0) === 1 && currentPage > 1) {
-        setCurrentPage((page) => page - 1);
+        saveTablesPaginationPreferences({ currentPage: currentPage - 1 });
       }
 
       setPendingDeletion(null);
+      setFeedback(null);
 
       await invalidateDatabaseDependentQueries();
     },
@@ -420,30 +837,29 @@ export function TablesScreen() {
     deleteMutation.mutate(pendingDeletion.id);
   }
 
+  const closeMappingDialog = useCallback((importId: string) => {
+    setSelectedMapping((current) =>
+      current?.id === importId ? null : current,
+    );
+  }, []);
+
+  const handleMappingNotice = useCallback((message: string) => {
+    setFeedback({
+      variant: "info",
+      title: "Статус імпорту оновлено",
+      message,
+    });
+  }, []);
+
+  function handleOpenMapping(record: RegistryImportItem) {
+    setFeedback(null);
+    setSelectedMapping(record);
+  }
+
   function handleFileSelection(event: React.ChangeEvent<HTMLInputElement>) {
     const files = Array.from(event.target.files ?? []);
 
     if (files.length === 0) {
-      return;
-    }
-
-    const validationError = validateTablesUploadFiles(files);
-
-    if (validationError) {
-      const validationMessages = {
-        "too-many-files": "Можно загрузить не более 10 файлов.",
-        "file-too-large": "Файл превышает максимальный размер 10 MB.",
-        "total-size-too-large":
-          "Общий размер файлов не должен превышать 50 MB.",
-        "unsupported-extension": "Разрешены только файлы .xlsx и .csv.",
-      } satisfies Record<typeof validationError, string>;
-
-      setFeedback({
-        variant: "error",
-        title: "Ошибка загрузки",
-        message: validationMessages[validationError],
-      });
-      event.target.value = "";
       return;
     }
 
@@ -454,7 +870,152 @@ export function TablesScreen() {
     event.target.value = "";
   }
 
+  const feedbackQuery = useQuery(
+    getRegistryImportBatchQueryOptions(
+      accessToken,
+      feedback?.trackedImportIds ?? [],
+      feedback?.trackingStartedAt,
+    ),
+  );
   const imports = importsQuery.data?.items ?? [];
+  useEffect(() => {
+    const trackedImportIds = feedback?.trackedImportIds;
+    const trackingStartedAt = feedback?.trackingStartedAt;
+
+    if (
+      !trackedImportIds?.length ||
+      trackingStartedAt === undefined ||
+      !feedbackQuery.data ||
+      feedbackQuery.dataUpdatedAt <= trackingStartedAt ||
+      feedbackQuery.isFetching
+    ) {
+      return;
+    }
+
+    const trackedItems = trackedImportIds.map((id) =>
+      feedbackQuery.data.find((item) => item.id === id),
+    );
+
+    const resolvedItems = trackedItems.filter(
+      (item): item is RegistryImportItem => item !== undefined,
+    );
+    const duplicateItems = resolvedItems.filter(
+      (item) =>
+        item.status === "failed" && item.failureCode === "DUPLICATE_FILE",
+    );
+
+    if (duplicateItems.length > 0) {
+      const timeoutId = window.setTimeout(() => {
+        setFeedback((current) =>
+          current !== null && current === feedback
+            ? {
+                ...current,
+                variant: "error",
+                title: "Результат завантаження",
+                message: duplicateItems
+                  .map(
+                    (item) =>
+                      `${item.fileName}: ${getRegistryImportFailureMessage(item)}`,
+                  )
+                  .join(" "),
+                trackedImportIds: undefined,
+                trackingStartedAt: undefined,
+              }
+            : current,
+        );
+      }, 0);
+
+      return () => window.clearTimeout(timeoutId);
+    }
+
+    const hasActiveImports = resolvedItems.some(
+      (item) =>
+        item.status === "queued" ||
+        item.status === "processing" ||
+        item.status === "awaiting_mapping",
+    );
+
+    if (!hasActiveImports && resolvedItems.length === trackedImportIds.length) {
+      const timeoutId = window.setTimeout(() => {
+        setFeedback((current) =>
+          current !== null && current === feedback ? null : current,
+        );
+      }, 0);
+
+      return () => window.clearTimeout(timeoutId);
+    }
+  }, [
+    feedback,
+    feedbackQuery.data,
+    feedbackQuery.dataUpdatedAt,
+    feedbackQuery.isFetching,
+  ]);
+
+  const visibleFeedback = useMemo(() => {
+    const trackedImportIds = feedback?.trackedImportIds;
+
+    if (
+      !trackedImportIds?.length ||
+      !feedbackQuery.data ||
+      feedbackQuery.dataUpdatedAt === 0
+    ) {
+      return feedback;
+    }
+
+    const trackedItems = trackedImportIds.map((id) =>
+      feedbackQuery.data.find((item) => item.id === id),
+    );
+
+    if (trackedItems.some((item) => !item)) {
+      return feedback;
+    }
+
+    const resolvedItems = trackedItems.filter(
+      (item): item is RegistryImportItem => item !== undefined,
+    );
+    const duplicateItems = resolvedItems.filter(
+      (item) =>
+        item.status === "failed" && item.failureCode === "DUPLICATE_FILE",
+    );
+
+    if (duplicateItems.length > 0) {
+      return {
+        variant: "error",
+        title: "Результат завантаження",
+        message: duplicateItems
+          .map(
+            (item) =>
+              `${item.fileName}: ${getRegistryImportFailureMessage(item)}`,
+          )
+          .join(" "),
+      } satisfies TablesFeedback;
+    }
+
+    const hasActiveImports = resolvedItems.some(
+      (item) =>
+        item.status === "queued" ||
+        item.status === "processing" ||
+        item.status === "awaiting_mapping",
+    );
+
+    if (!hasActiveImports && resolvedItems.length === trackedImportIds.length) {
+      return null;
+    }
+
+    return feedback;
+  }, [feedback, feedbackQuery.data, feedbackQuery.dataUpdatedAt]);
+
+  const selectedMappingId = selectedMapping?.id;
+  const selectedMappingLiveItem = imports.find(
+    (record) => record.id === selectedMappingId,
+  );
+  const mappingStatusAction = getRegistryMappingStatusAction(
+    selectedMappingLiveItem,
+  );
+  const selectedMappingIsListed = Boolean(
+    selectedMappingId &&
+    importsQuery.data?.items.some((record) => record.id === selectedMappingId),
+  );
   const totalItems = importsQuery.data?.total ?? 0;
   const totalPages = Math.max(1, Math.ceil(totalItems / pageSize));
   const safeCurrentPage = Math.min(currentPage, totalPages);
@@ -467,15 +1028,72 @@ export function TablesScreen() {
     completed: stats?.completedCount ?? 0,
     processing: stats?.processingCount ?? 0,
     queued: stats?.queuedCount ?? 0,
+    awaiting_mapping: stats?.awaitingMappingCount ?? 0,
     failed: stats?.failedCount ?? 0,
   };
-  const isStatsLoading = statsQuery.isLoading || statsQuery.isFetching;
-  const isInitialTableLoading = importsQuery.isLoading;
+  const isStatsLoading = statsQuery.isLoading;
+  const isInitialTableLoading =
+    !paginationPreferencesLoaded || importsQuery.isLoading;
+
+  useEffect(() => {
+    const previousSnapshot = listSnapshotRef.current;
+    const hasListResponse = Boolean(
+      importsQuery.data && importsQuery.dataUpdatedAt > 0,
+    );
+    const sameQuery =
+      previousSnapshot?.querySignature === importsQueryKeySignature;
+    const sameSelectedMapping =
+      previousSnapshot?.selectedMappingId === (selectedMappingId ?? null);
+    const listResponseChanged =
+      previousSnapshot?.dataUpdatedAt !== importsQuery.dataUpdatedAt;
+
+    if (
+      hasListResponse &&
+      selectedMappingId &&
+      !selectedMappingIsListed &&
+      sameQuery &&
+      sameSelectedMapping &&
+      listResponseChanged &&
+      previousSnapshot?.selectedMappingWasListed
+    ) {
+      setMappingStatusRecheckVersion((version) => version + 1);
+    }
+
+    listSnapshotRef.current = {
+      querySignature: importsQueryKeySignature,
+      dataUpdatedAt: importsQuery.dataUpdatedAt,
+      selectedMappingId: selectedMappingId ?? null,
+      selectedMappingWasListed: selectedMappingIsListed,
+    };
+  }, [
+    importsQuery.data,
+    importsQuery.dataUpdatedAt,
+    importsQueryKeySignature,
+    selectedMappingId,
+    selectedMappingIsListed,
+  ]);
+
+  useEffect(() => {
+    if (!selectedMappingId) return;
+    if (mappingStatusAction === "recheck") {
+      startTransition(() =>
+        setMappingStatusRecheckVersion((version) => version + 1),
+      );
+    } else if (mappingStatusAction === "close") {
+      startTransition(() => closeMappingDialog(selectedMappingId));
+    }
+  }, [closeMappingDialog, selectedMappingId, mappingStatusAction]);
+
+  useEffect(() => {
+    if (importsQuery.data && currentPage > totalPages) {
+      saveTablesPaginationPreferences({ currentPage: totalPages });
+    }
+  }, [currentPage, importsQuery.data, totalPages]);
 
   return (
     <section className="flex w-full flex-1 flex-col gap-5">
       <Card className="overflow-hidden rounded-xl border border-border/70 bg-card">
-        <CardHeader className="flex flex-col gap-5 border-b border-border/70 pb-5 md:flex-row md:items-center md:justify-between">
+        <CardHeader className="flex flex-col gap-5 border-b border-border/70 pb-5 md:flex-row md:items-start md:justify-between">
           <div className="flex items-start gap-4">
             <div className="flex size-14 shrink-0 items-center justify-center rounded-lg bg-sidebar-primary/10 text-sidebar-primary">
               <DatabaseIcon className="size-6" />
@@ -496,10 +1114,44 @@ export function TablesScreen() {
                     : `${stats?.totalSizeMb?.toFixed(1) ?? "0.0"} MB`}
                 </span>
               </div>
-              <CardDescription className="max-w-3xl text-sm">
-                Завантажте сюди файли у форматах XLSX або CSV для імпорту й
-                подальшої обробки. Шукайте за назвою файлу, фільтруйте за
-                статусом і відстежуйте прогрес імпорту в одному місці.
+              <CardDescription className="max-w-3xl space-y-2 text-sm">
+                <p>
+                  Завантажте файли XLSX або CSV для імпорту й подальшої обробки.
+                  Шукайте за назвою, фільтруйте за статусом і відстежуйте
+                  прогрес імпорту в одному місці.
+                </p>
+                <p>
+                  Для автоматичного зіставлення колонок файлу з полями додатка
+                  використовуйте рекомендовані заголовки. Якщо система не
+                  розпізнає заголовки, ви зможете вручну зіставити колонки з
+                  полями або залишити зайві колонки без зіставлення перед
+                  продовженням імпорту.
+                </p>
+                <details className="group/recommended-headers">
+                  <summary className="cursor-pointer font-medium text-sidebar-primary underline decoration-sidebar-primary/50 underline-offset-4">
+                    Показати рекомендовані назви колонок
+                  </summary>
+                  <div className="mt-2 space-y-3 rounded-lg border border-border/70 bg-muted/30 p-3 text-foreground">
+                    <section>
+                      <h3 className="mb-1 font-medium">
+                        Обов’язкові колонки (
+                        {REGISTRY_IMPORT_RECOMMENDED_REQUIRED_HEADERS.length})
+                      </h3>
+                      <ul className="grid gap-x-5 gap-y-1 pl-5 text-xs sm:grid-cols-2">
+                        {REGISTRY_IMPORT_RECOMMENDED_REQUIRED_HEADERS.map(
+                          ({ header }) => (
+                            <li key={header} className="list-disc break-words">
+                              {header}
+                            </li>
+                          ),
+                        )}
+                      </ul>
+                    </section>
+                    <p className="text-xs text-muted-foreground">
+                      Порядок колонок у файлі значення не має.
+                    </p>
+                  </div>
+                </details>
               </CardDescription>
             </div>
           </div>
@@ -529,18 +1181,18 @@ export function TablesScreen() {
         </CardHeader>
 
         <CardContent className="space-y-4 pt-5">
-          {feedback ? (
+          {visibleFeedback ? (
             <AuthInlineMessage
-              variant={feedback.variant}
-              title={feedback.title}
+              variant={visibleFeedback.variant}
+              title={visibleFeedback.title}
             >
-              {feedback.message}
+              {visibleFeedback.message}
             </AuthInlineMessage>
           ) : null}
 
           {uploadMutation.error ? (
-            <AuthInlineMessage variant="error" title="Ошибка загрузки">
-              {uploadMutation.error.message}
+            <AuthInlineMessage variant="error" title="Помилка завантаження">
+              {getUploadErrorMessage(uploadMutation.error)}
             </AuthInlineMessage>
           ) : null}
 
@@ -576,7 +1228,7 @@ export function TablesScreen() {
                   value={query}
                   onChange={(event) => {
                     setQuery(event.target.value);
-                    setCurrentPage(1);
+                    saveTablesPaginationPreferences({ currentPage: 1 });
                   }}
                   placeholder="Пошук файлів..."
                   className="h-10 rounded-lg pl-9"
@@ -588,11 +1240,11 @@ export function TablesScreen() {
                 value={selectedStatus}
                 onValueChange={(value) => {
                   setSelectedStatus(value as "all" | RegistryImportStatus);
-                  setCurrentPage(1);
+                  saveTablesPaginationPreferences({ currentPage: 1 });
                 }}
               >
                 <SelectTrigger
-                  className="!h-[2.5625rem] min-w-40 rounded-lg px-3"
+                  className="!h-[2.5625rem] w-72 max-w-full rounded-lg px-3"
                   aria-label="Фільтр за статусом"
                 >
                   <span className="flex items-center gap-2">
@@ -600,7 +1252,10 @@ export function TablesScreen() {
                     <SelectValue>{selectedStatusLabel}</SelectValue>
                   </span>
                 </SelectTrigger>
-                <SelectContent className="p-1">
+                <SelectContent
+                  alignItemWithTrigger={false}
+                  className="w-max min-w-(--anchor-width) max-w-[calc(100vw-2rem)] p-1"
+                >
                   <SelectItem value="all">Усі статуси</SelectItem>
                   {statusOptions.map((status) => (
                     <SelectItem key={status.value} value={status.value}>
@@ -619,15 +1274,12 @@ export function TablesScreen() {
                 status={status.value}
                 count={statusCounts[status.value]}
                 active={selectedStatus === status.value}
-                onClick={() =>
-                  setSelectedStatus((current) => {
-                    const nextStatus =
-                      current === status.value ? "all" : status.value;
-
-                    setCurrentPage(1);
-                    return nextStatus;
-                  })
-                }
+                onClick={() => {
+                  setSelectedStatus((current) =>
+                    current === status.value ? "all" : status.value,
+                  );
+                  saveTablesPaginationPreferences({ currentPage: 1 });
+                }}
               />
             ))}
           </div>
@@ -646,69 +1298,103 @@ export function TablesScreen() {
               </TableHeader>
               <TableBody>
                 {imports.length > 0 ? (
-                  imports.map((record) => (
-                    <TableRow
-                      key={record.id}
-                      className="border-border/70 bg-background/80"
-                    >
-                      <TableCell className="px-5 py-4">
-                        <div className="flex items-center gap-3">
-                          <div className="flex size-9 shrink-0 items-center justify-center rounded-md border border-border/70 bg-muted/40 text-muted-foreground">
-                            <FileSpreadsheetIcon className="size-4" />
-                          </div>
-                          <div className="space-y-1">
-                            <span className="block font-medium text-foreground">
-                              {record.fileName}
-                            </span>
-                            {record.status === "failed" &&
-                            record.errorMessage ? (
-                              <span className="block whitespace-normal break-words text-xs leading-5 text-destructive">
-                                {record.errorMessage}
+                  imports.map((record) => {
+                    const completedRowsMessage =
+                      getCompletedImportRowsMessage(record);
+
+                    return (
+                      <TableRow
+                        key={record.id}
+                        className="border-border/70 bg-background/80"
+                      >
+                        <TableCell className="px-5 py-4">
+                          <div className="flex items-center gap-3">
+                            <div className="flex size-9 shrink-0 items-center justify-center rounded-md border border-border/70 bg-muted/40 text-muted-foreground">
+                              <FileSpreadsheetIcon className="size-4" />
+                            </div>
+                            <div className="space-y-1">
+                              <span className="block font-medium text-foreground">
+                                {record.fileName}
                               </span>
-                            ) : null}
+                              {record.status === "awaiting_mapping" ? (
+                                <RegistryImportMappingExpiry
+                                  item={record}
+                                  dataUpdatedAt={importsQuery.dataUpdatedAt}
+                                />
+                              ) : null}
+                              {completedRowsMessage ? (
+                                <span className="flex items-start gap-1 text-xs leading-5 text-muted-foreground">
+                                  <AlertCircleIcon
+                                    aria-hidden="true"
+                                    className="mt-0.5 size-3.5 shrink-0"
+                                  />
+                                  <span>{completedRowsMessage}</span>
+                                </span>
+                              ) : null}
+                              {record.status === "failed" &&
+                              (record.errorMessage ||
+                                record.failureCode === "DUPLICATE_FILE" ||
+                                record.failureCode === "MAPPING_EXPIRED") ? (
+                                <span className="block whitespace-normal break-words text-xs leading-5 text-destructive">
+                                  {getRegistryImportFailureMessage(record)}
+                                </span>
+                              ) : null}
+                            </div>
                           </div>
-                        </div>
-                      </TableCell>
-                      <TableCell className="px-5 py-4">
-                        <span className="inline-flex rounded-full border border-border/70 bg-background px-2.5 py-1 text-xs font-medium text-muted-foreground">
-                          {record.fileType}
-                        </span>
-                      </TableCell>
-                      <TableCell className="px-5 py-4 text-muted-foreground">
-                        {formatImportFileSize(record)}
-                      </TableCell>
-                      <TableCell className="px-5 py-4">
-                        <TableStatusBadge status={record.status} />
-                      </TableCell>
-                      <TableCell className="px-5 py-4 text-muted-foreground">
-                        {formatImportDate(record.createdAt)}
-                      </TableCell>
-                      <TableCell className="px-5 py-4 text-right">
-                        <DropdownMenu>
-                          <DropdownMenuTrigger
-                            render={
-                              <Button
-                                variant="ghost"
-                                size="icon-sm"
-                                aria-label={`Відкрити дії для ${record.fileName}`}
-                              />
-                            }
-                          >
-                            <MoreHorizontalIcon />
-                          </DropdownMenuTrigger>
-                          <DropdownMenuContent align="end" className="min-w-36">
-                            <DropdownMenuItem
-                              variant="destructive"
-                              onClick={() => setPendingDeletion(record)}
+                        </TableCell>
+                        <TableCell className="px-5 py-4">
+                          <span className="inline-flex rounded-full border border-border/70 bg-background px-2.5 py-1 text-xs font-medium text-muted-foreground">
+                            {record.fileType}
+                          </span>
+                        </TableCell>
+                        <TableCell className="px-5 py-4 text-muted-foreground">
+                          {formatImportFileSize(record)}
+                        </TableCell>
+                        <TableCell className="px-5 py-4">
+                          <TableStatusBadge status={record.status} />
+                        </TableCell>
+                        <TableCell className="px-5 py-4 text-muted-foreground">
+                          {formatImportDate(record.createdAt)}
+                        </TableCell>
+                        <TableCell className="px-5 py-4 text-right">
+                          <DropdownMenu>
+                            <DropdownMenuTrigger
+                              render={
+                                <Button
+                                  variant="ghost"
+                                  size="icon-sm"
+                                  aria-label={`Відкрити дії для ${record.fileName}`}
+                                />
+                              }
                             >
-                              <Trash2Icon />
-                              Видалити
-                            </DropdownMenuItem>
-                          </DropdownMenuContent>
-                        </DropdownMenu>
-                      </TableCell>
-                    </TableRow>
-                  ))
+                              <MoreHorizontalIcon />
+                            </DropdownMenuTrigger>
+                            <DropdownMenuContent
+                              align="end"
+                              className="w-max min-w-40"
+                            >
+                              {record.status === "awaiting_mapping" ? (
+                                <DropdownMenuItem
+                                  className="whitespace-nowrap"
+                                  onClick={() => handleOpenMapping(record)}
+                                >
+                                  <ListFilterIcon />
+                                  Зіставити колонки
+                                </DropdownMenuItem>
+                              ) : null}
+                              <DropdownMenuItem
+                                variant="destructive"
+                                onClick={() => setPendingDeletion(record)}
+                              >
+                                <Trash2Icon />
+                                Видалити
+                              </DropdownMenuItem>
+                            </DropdownMenuContent>
+                          </DropdownMenu>
+                        </TableCell>
+                      </TableRow>
+                    );
+                  })
                 ) : isInitialTableLoading ? (
                   <TableRow className="hover:bg-transparent">
                     <TableCell
@@ -745,7 +1431,10 @@ export function TablesScreen() {
                     size="icon-sm"
                     disabled={safeCurrentPage === 1}
                     onClick={() =>
-                      setCurrentPage((page) => Math.max(1, page - 1))
+                      saveTablesPaginationPreferences((preferences) => ({
+                        ...preferences,
+                        currentPage: Math.max(1, preferences.currentPage - 1),
+                      }))
                     }
                     aria-label="Попередня сторінка"
                   >
@@ -769,7 +1458,11 @@ export function TablesScreen() {
                           pageNumber === safeCurrentPage &&
                             "border-sidebar-primary bg-background text-foreground shadow-sm dark:border-input dark:bg-input/40 dark:text-foreground dark:hover:bg-input/40",
                         )}
-                        onClick={() => setCurrentPage(pageNumber)}
+                        onClick={() =>
+                          saveTablesPaginationPreferences({
+                            currentPage: pageNumber,
+                          })
+                        }
                       >
                         {pageNumber}
                       </Button>
@@ -783,7 +1476,13 @@ export function TablesScreen() {
                       safeCurrentPage === totalPages || totalItems === 0
                     }
                     onClick={() =>
-                      setCurrentPage((page) => Math.min(totalPages, page + 1))
+                      saveTablesPaginationPreferences((preferences) => ({
+                        ...preferences,
+                        currentPage: Math.min(
+                          totalPages,
+                          preferences.currentPage + 1,
+                        ),
+                      }))
                     }
                     aria-label="Наступна сторінка"
                   >
@@ -794,8 +1493,13 @@ export function TablesScreen() {
                 <Select
                   value={String(pageSize)}
                   onValueChange={(value) => {
-                    setPageSize(Number(value));
-                    setCurrentPage(1);
+                    const nextPageSize = Number(value);
+                    if (isTablesPageSize(nextPageSize)) {
+                      saveTablesPaginationPreferences({
+                        currentPage: 1,
+                        pageSize: nextPageSize,
+                      });
+                    }
                   }}
                 >
                   <SelectTrigger
@@ -805,9 +1509,11 @@ export function TablesScreen() {
                     <SelectValue>{pageSize} / сторінка</SelectValue>
                   </SelectTrigger>
                   <SelectContent className="p-1">
-                    <SelectItem value="5">5 / сторінка</SelectItem>
-                    <SelectItem value="10">10 / сторінка</SelectItem>
-                    <SelectItem value="20">20 / сторінка</SelectItem>
+                    {tablesPageSizeOptions.map((size) => (
+                      <SelectItem key={size} value={String(size)}>
+                        {size} / сторінка
+                      </SelectItem>
+                    ))}
                   </SelectContent>
                 </Select>
               </div>
@@ -815,6 +1521,19 @@ export function TablesScreen() {
           </div>
         </CardContent>
       </Card>
+
+      {selectedMapping && accessToken ? (
+        <RegistryImportMappingDialog
+          key={selectedMapping.id}
+          accessToken={accessToken}
+          sessionUserId={sessionUserId}
+          item={selectedMapping}
+          statusRecheckVersion={mappingStatusRecheckVersion}
+          onClose={closeMappingDialog}
+          onImportStateChanged={invalidateImportQueries}
+          onNotice={handleMappingNotice}
+        />
+      ) : null}
 
       <Dialog
         open={Boolean(pendingDeletion)}

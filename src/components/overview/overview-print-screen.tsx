@@ -81,7 +81,9 @@ function buildSummaryItems(
     secondaryItems.push({
       label: "Регіони покупця",
       value: state.buyerRegionCodes.map(
-        (value) => labels?.buyerRegions?.[value] ?? value,
+        (value) =>
+          labels?.buyerRegions?.[value] ??
+          (value.toLowerCase() === "unknown" ? "Не визначено" : value),
       ),
     });
   }

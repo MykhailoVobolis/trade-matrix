@@ -1,6 +1,13 @@
 "use client";
 
-import { startTransition, useEffect, useMemo, useRef, useState } from "react";
+import {
+  startTransition,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { flushSync } from "react-dom";
 import { useMutation } from "@tanstack/react-query";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
@@ -13,6 +20,7 @@ import {
   exportThemeVariables,
 } from "@/lib/pdf/dashboard-pdf-export";
 import {
+  buildSuppliersBaseSearchParams,
   exportSuppliersRequest,
   getSuppliersFilterOptionsRequest,
   type SuppliersFilterOptionsDimension,
@@ -29,6 +37,11 @@ import {
   readPersistedSuppliersFilterState,
   serializeSuppliersSearchParams,
 } from "@/lib/suppliers/suppliers-url-state";
+import {
+  DASHBOARD_FILTER_NAVIGATION_DRILLDOWN,
+  DASHBOARD_FILTER_NAVIGATION_PARAM,
+  DASHBOARD_FILTER_NAVIGATION_SIDEBAR,
+} from "@/lib/overview/overview-drilldown";
 import type {
   OverviewFilterState,
   OverviewFilterValues,
@@ -42,8 +55,20 @@ type SuppliersPrintFilterLabels = {
   suppliers: Record<string, string>;
 };
 
-function createUrl(pathname: string, state: OverviewFilterState) {
+function createUrl(
+  pathname: string,
+  state: OverviewFilterState,
+  preserveDrilldownContext = false,
+) {
   const params = serializeSuppliersSearchParams(state);
+
+  if (preserveDrilldownContext) {
+    params.set(
+      DASHBOARD_FILTER_NAVIGATION_PARAM,
+      DASHBOARD_FILTER_NAVIGATION_DRILLDOWN,
+    );
+  }
+
   const queryString = params.toString();
 
   return queryString ? `${pathname}?${queryString}` : pathname;
@@ -106,20 +131,37 @@ export function SuppliersDashboardClient() {
     [searchParams],
   );
   const searchParamsString = searchParams.toString();
+  const navigationSource = searchParams.get(DASHBOARD_FILTER_NAVIGATION_PARAM);
+  const isSidebarNavigation =
+    navigationSource === DASHBOARD_FILTER_NAVIGATION_SIDEBAR;
+  const isDrilldownNavigation =
+    navigationSource === DASHBOARD_FILTER_NAVIGATION_DRILLDOWN;
   const persistedState = useMemo(
     () =>
-      typeof window !== "undefined" && !searchParamsString
+      typeof window !== "undefined" &&
+      (!searchParamsString || isSidebarNavigation)
         ? readPersistedSuppliersFilterState()
         : null,
-    [searchParamsString],
+    [isSidebarNavigation, searchParamsString],
   );
   const state = persistedState ?? parsedState;
-
-  useEffect(() => {
-    persistSuppliersFilterState(state);
+  const currentStateRef = useRef(state);
+  useLayoutEffect(() => {
+    currentStateRef.current = state;
   }, [state]);
 
   useEffect(() => {
+    if (isSidebarNavigation) {
+      const targetUrl = persistedState
+        ? createUrl(pathname, persistedState)
+        : pathname;
+
+      startTransition(() => {
+        router.replace(targetUrl, { scroll: false });
+      });
+      return;
+    }
+
     if (searchParamsString || !persistedState) {
       return;
     }
@@ -129,7 +171,13 @@ export function SuppliersDashboardClient() {
         scroll: false,
       });
     });
-  }, [pathname, persistedState, router, searchParamsString]);
+  }, [
+    isSidebarNavigation,
+    pathname,
+    persistedState,
+    router,
+    searchParamsString,
+  ]);
 
   const dashboardQuery = useSuppliersDashboardQuery({
     state,
@@ -150,18 +198,40 @@ export function SuppliersDashboardClient() {
       suppliers: {},
     });
   const exportMutation = useMutation({
-    mutationFn: async (format: OverviewExportFormat) => {
+    mutationFn: async ({
+      format,
+      exportState,
+    }: {
+      format: OverviewExportFormat;
+      exportState: OverviewFilterState;
+      scopeKey: string;
+    }) => {
       if (!accessToken) {
         throw new Error("Authentication required.");
       }
+      if (
+        exportState.supplierTaxNumbers.length === 0 &&
+        exportState.buyerRegionCodes.length === 0
+      ) {
+        throw new Error("Select a supplier or buyer region before exporting.");
+      }
 
       return exportSuppliersRequest({
-        state,
+        state: exportState,
         format,
         accessToken,
       });
     },
-    onSuccess: ({ blob, fileName }) => {
+    onSuccess: ({ blob, fileName }, variables) => {
+      if (
+        (currentStateRef.current.supplierTaxNumbers.length === 0 &&
+          currentStateRef.current.buyerRegionCodes.length === 0) ||
+        buildSuppliersBaseSearchParams(currentStateRef.current).toString() !==
+          variables.scopeKey
+      ) {
+        return;
+      }
+
       const objectUrl = URL.createObjectURL(blob);
       const anchor = document.createElement("a");
       anchor.href = objectUrl;
@@ -176,12 +246,23 @@ export function SuppliersDashboardClient() {
     },
   });
 
-  function replaceState(nextState: OverviewFilterState) {
+  function replaceState(
+    nextState: OverviewFilterState,
+    preserveDrilldownContext = false,
+  ) {
     const normalizedState = normalizeSuppliersFilterState(nextState);
-    persistSuppliersFilterState(normalizedState);
+    const keepDrilldownContext =
+      preserveDrilldownContext && isDrilldownNavigation;
+
+    if (!keepDrilldownContext) {
+      persistSuppliersFilterState(normalizedState);
+    }
 
     startTransition(() => {
-      router.replace(createUrl(pathname, normalizedState), { scroll: false });
+      router.replace(
+        createUrl(pathname, normalizedState, keepDrilldownContext),
+        { scroll: false },
+      );
     });
   }
 
@@ -197,13 +278,16 @@ export function SuppliersDashboardClient() {
   }
 
   function updateTableState(patch: Partial<OverviewTableState>) {
-    replaceState({
-      ...state,
-      table: {
-        ...state.table,
-        ...patch,
+    replaceState(
+      {
+        ...state,
+        table: {
+          ...state.table,
+          ...patch,
+        },
       },
-    });
+      true,
+    );
   }
 
   function resetFilters() {
@@ -211,14 +295,38 @@ export function SuppliersDashboardClient() {
   }
 
   async function exportPdf() {
-    if (!exportReportRef.current || isPdfExportPending || !accessToken) {
+    const exportState = currentStateRef.current;
+    const scopeKey = buildSuppliersBaseSearchParams(exportState).toString();
+
+    if (
+      !exportReportRef.current ||
+      isPdfExportPending ||
+      !accessToken ||
+      (exportState.supplierTaxNumbers.length === 0 &&
+        exportState.buyerRegionCodes.length === 0) ||
+      !dashboardQuery.data ||
+      dashboardQuery.isFetching
+    ) {
       return;
     }
 
     setIsPdfExportPending(true);
 
     try {
-      const resolvedLabels = await resolveFilterLabels(state, accessToken);
+      const resolvedLabels = await resolveFilterLabels(
+        exportState,
+        accessToken,
+      );
+
+      if (
+        (currentStateRef.current.supplierTaxNumbers.length === 0 &&
+          currentStateRef.current.buyerRegionCodes.length === 0) ||
+        buildSuppliersBaseSearchParams(currentStateRef.current).toString() !==
+          scopeKey ||
+        dashboardQuery.isFetching
+      ) {
+        return;
+      }
 
       flushSync(() => {
         setPrintFilterLabels(resolvedLabels);
@@ -226,7 +334,10 @@ export function SuppliersDashboardClient() {
 
       await exportDashboardPdf({
         exportNode: exportReportRef.current,
-        fileName: `suppliers-report-${state.dateFrom}-${state.dateTo}.pdf`,
+        fileName: `suppliers-report-${exportState.dateFrom}-${exportState.dateTo}.pdf`,
+        isCurrentScope: () =>
+          buildSuppliersBaseSearchParams(currentStateRef.current).toString() ===
+          scopeKey,
       });
     } finally {
       setIsPdfExportPending(false);
@@ -256,8 +367,20 @@ export function SuppliersDashboardClient() {
           void tableQuery.refetch();
         }}
         onExport={(format) => {
+          const exportState = currentStateRef.current;
+          if (
+            exportState.supplierTaxNumbers.length === 0 &&
+            exportState.buyerRegionCodes.length === 0
+          ) {
+            return;
+          }
+
           setPendingExportFormat(format);
-          exportMutation.mutate(format);
+          exportMutation.mutate({
+            format,
+            exportState,
+            scopeKey: buildSuppliersBaseSearchParams(exportState).toString(),
+          });
         }}
         isExportPending={exportMutation.isPending}
         pendingExportFormat={pendingExportFormat}
