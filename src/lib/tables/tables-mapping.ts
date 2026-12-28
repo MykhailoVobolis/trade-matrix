@@ -2,6 +2,7 @@ import type {
   ConfirmRegistryImportMappingPayload,
   RegistryImportMappingResponse,
   RegistryImportMappingTarget,
+  RegistryImportStatus,
 } from "@/lib/tables/tables-api";
 
 export const REGISTRY_IMPORT_REQUIRED_MAPPING_FIELDS = [
@@ -28,21 +29,22 @@ export type RegistryImportRecommendedHeader = {
   header: string;
 };
 
-export const REGISTRY_IMPORT_RECOMMENDED_REQUIRED_HEADERS: readonly RegistryImportRecommendedHeader[] = [
-  { header: "Податковий № (Продавець)" },
-  { header: "Найменування/ПІБ (Продавець)" },
-  { header: "Область (Покупець)" },
-  { header: "Податковий № (Покупець)" },
-  { header: "Найменування/ПІБ (Покупець)" },
-  { header: "Дата виписки" },
-  { header: "Номенклатура товарів/послуг" },
-  { header: "Код УКТЗЕД" },
-  { header: "Одиниця виміру товару/ послуги" },
-  { header: "Кількість (об’єм, обсяг)" },
-  { header: "Ціна постачання одиниці товару/послуги без ПДВ" },
-  { header: "Обсяги постачання без ПДВ" },
-  { header: "Сума ПДВ" },
-];
+export const REGISTRY_IMPORT_RECOMMENDED_REQUIRED_HEADERS: readonly RegistryImportRecommendedHeader[] =
+  [
+    { header: "Податковий № (Продавець)" },
+    { header: "Найменування/ПІБ (Продавець)" },
+    { header: "Область (Покупець)" },
+    { header: "Податковий № (Покупець)" },
+    { header: "Найменування/ПІБ (Покупець)" },
+    { header: "Дата виписки" },
+    { header: "Номенклатура товарів/послуг" },
+    { header: "Код УКТЗЕД" },
+    { header: "Одиниця виміру товару/ послуги" },
+    { header: "Кількість (об’єм, обсяг)" },
+    { header: "Ціна постачання одиниці товару/послуги без ПДВ" },
+    { header: "Обсяги постачання без ПДВ" },
+    { header: "Сума ПДВ" },
+  ];
 
 export type RegistryImportMappingDraft = Partial<
   Record<RegistryImportMappingTarget, number | null>
@@ -245,9 +247,7 @@ export function getRegistryImportMappingContextSignature(
   context: RegistryImportMappingResponse,
 ) {
   const sortBy = <T>(items: T[], getKey: (item: T) => string) =>
-    [...items].sort((left, right) =>
-      getKey(left).localeCompare(getKey(right)),
-    );
+    [...items].sort((left, right) => getKey(left).localeCompare(getKey(right)));
 
   return JSON.stringify({
     importId: context.importId,
@@ -303,4 +303,14 @@ export function formatMappingCountdown(totalSeconds: number) {
   return hours > 0
     ? `${hours}:${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`
     : `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
+}
+
+export function getRegistryMappingStatusAction(item?: {
+  status: RegistryImportStatus;
+  failureCode?: string | null;
+}) {
+  if (!item || item.status === "awaiting_mapping") return "keep";
+  return item.status === "failed" && item.failureCode === "MAPPING_EXPIRED"
+    ? "recheck"
+    : "close";
 }

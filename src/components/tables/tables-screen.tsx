@@ -31,6 +31,7 @@ import { useAuthSessionStore } from "@/lib/auth/auth-session-store";
 import { ApiError } from "@/lib/api/http-client";
 import {
   getRegistryImportPollingInterval,
+  getRegistryImportBatchQueryOptions,
   getRegistryImportStatsQueryKey,
   getRegistryImportStatsQueryOptions,
   invalidateRegistryImportAnalyticsQueries,
@@ -49,6 +50,7 @@ import {
 } from "@/lib/tables/tables-api";
 import {
   formatMappingCountdown,
+  getRegistryMappingStatusAction,
   formatMappingDeadline,
   REGISTRY_IMPORT_RECOMMENDED_REQUIRED_HEADERS,
 } from "@/lib/tables/tables-mapping";
@@ -868,6 +870,13 @@ export function TablesScreen() {
     event.target.value = "";
   }
 
+  const feedbackQuery = useQuery(
+    getRegistryImportBatchQueryOptions(
+      accessToken,
+      feedback?.trackedImportIds ?? [],
+      feedback?.trackingStartedAt,
+    ),
+  );
   const imports = importsQuery.data?.items ?? [];
   useEffect(() => {
     const trackedImportIds = feedback?.trackedImportIds;
@@ -876,32 +885,16 @@ export function TablesScreen() {
     if (
       !trackedImportIds?.length ||
       trackingStartedAt === undefined ||
-      !importsQuery.data ||
-      importsQuery.dataUpdatedAt <= trackingStartedAt ||
-      importsQuery.isFetching
+      !feedbackQuery.data ||
+      feedbackQuery.dataUpdatedAt <= trackingStartedAt ||
+      feedbackQuery.isFetching
     ) {
       return;
     }
 
     const trackedItems = trackedImportIds.map((id) =>
-      importsQuery.data.items.find((item) => item.id === id),
+      feedbackQuery.data.find((item) => item.id === id),
     );
-
-    if (trackedItems.some((item) => !item)) {
-      const timeoutId = window.setTimeout(() => {
-        setFeedback((current) =>
-          current !== null && current === feedback
-            ? {
-                ...current,
-                trackedImportIds: undefined,
-                trackingStartedAt: undefined,
-              }
-            : current,
-        );
-      }, 0);
-
-      return () => window.clearTimeout(timeoutId);
-    }
 
     const resolvedItems = trackedItems.filter(
       (item): item is RegistryImportItem => item !== undefined,
@@ -942,7 +935,7 @@ export function TablesScreen() {
         item.status === "awaiting_mapping",
     );
 
-    if (!hasActiveImports) {
+    if (!hasActiveImports && resolvedItems.length === trackedImportIds.length) {
       const timeoutId = window.setTimeout(() => {
         setFeedback((current) =>
           current !== null && current === feedback ? null : current,
@@ -953,9 +946,9 @@ export function TablesScreen() {
     }
   }, [
     feedback,
-    importsQuery.data,
-    importsQuery.dataUpdatedAt,
-    importsQuery.isFetching,
+    feedbackQuery.data,
+    feedbackQuery.dataUpdatedAt,
+    feedbackQuery.isFetching,
   ]);
 
   const visibleFeedback = useMemo(() => {
@@ -963,14 +956,14 @@ export function TablesScreen() {
 
     if (
       !trackedImportIds?.length ||
-      !importsQuery.data ||
-      importsQuery.dataUpdatedAt === 0
+      !feedbackQuery.data ||
+      feedbackQuery.dataUpdatedAt === 0
     ) {
       return feedback;
     }
 
     const trackedItems = trackedImportIds.map((id) =>
-      importsQuery.data.items.find((item) => item.id === id),
+      feedbackQuery.data.find((item) => item.id === id),
     );
 
     if (trackedItems.some((item) => !item)) {
@@ -1005,17 +998,20 @@ export function TablesScreen() {
         item.status === "awaiting_mapping",
     );
 
-    if (!hasActiveImports) {
+    if (!hasActiveImports && resolvedItems.length === trackedImportIds.length) {
       return null;
     }
 
     return feedback;
-  }, [feedback, importsQuery.data, importsQuery.dataUpdatedAt]);
+  }, [feedback, feedbackQuery.data, feedbackQuery.dataUpdatedAt]);
 
   const selectedMappingId = selectedMapping?.id;
-  const selectedMappingLiveStatus = selectedMappingId
-    ? imports.find((record) => record.id === selectedMappingId)?.status
-    : undefined;
+  const selectedMappingLiveItem = imports.find(
+    (record) => record.id === selectedMappingId,
+  );
+  const mappingStatusAction = getRegistryMappingStatusAction(
+    selectedMappingLiveItem,
+  );
   const selectedMappingIsListed = Boolean(
     selectedMappingId &&
     importsQuery.data?.items.some((record) => record.id === selectedMappingId),
@@ -1078,14 +1074,15 @@ export function TablesScreen() {
   ]);
 
   useEffect(() => {
-    if (
-      selectedMappingId &&
-      selectedMappingLiveStatus &&
-      selectedMappingLiveStatus !== "awaiting_mapping"
-    ) {
+    if (!selectedMappingId) return;
+    if (mappingStatusAction === "recheck") {
+      startTransition(() =>
+        setMappingStatusRecheckVersion((version) => version + 1),
+      );
+    } else if (mappingStatusAction === "close") {
       startTransition(() => closeMappingDialog(selectedMappingId));
     }
-  }, [closeMappingDialog, selectedMappingId, selectedMappingLiveStatus]);
+  }, [closeMappingDialog, selectedMappingId, mappingStatusAction]);
 
   useEffect(() => {
     if (importsQuery.data && currentPage > totalPages) {

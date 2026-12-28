@@ -197,3 +197,13 @@ Implementation у роботі. Backend contract перевірено read-only.
 - Targeted ESLint, TypeScript `--noEmit --incremental false` та `git diff --check`: passed.
 - Production build: failed лише під час завантаження Geist/Geist Mono з Google Fonts (мережеве з’єднання недоступне).
 - Runtime HTTP: `localhost:8000` повернув HTTP 000, підключення відсутнє в цьому середовищі. Не перевірено в браузері відкриття панелей, скачування CSV/XLSX/PDF та зміна scope під час export. Статус специфікації лишається IN_PROGRESS.
+
+## Виправлення за review PR 11 — 2026-12-28
+
+- Чипи товарів і пошукові значення ізольовано ID поточного користувача в storage та стані компонента. Старі ключі без власника не відновлюються.
+- Статуси завантаженого пакета перевіряються окремим TanStack query через наявний list endpoint без UI pagination/search/status. Невідомі ID не завершують tracking; polling активних/очікуваних станів лишається 2/15 секунд і припиняється після відомих кінцевих статусів.
+- `failed / MAPPING_EXPIRED` спричиняє reconciliation контексту замість закриття діалогу; пояснення повторного завантаження залишається до закриття користувачем.
+- Додано `node --test scripts/pr-review-regressions.test.mjs`: зміна акаунтів/legacy storage/in-memory isolation, пакет за межами першої серверної сторінки, рішення для expiry та інших статусів.
+- Browser/live HTTP сценарії не виконані в поточному середовищі; перевірки використовують production hooks/query logic із контрольованими відповідями.
+
+Результат перевірок review fixes: 3/3 нових regression tests і 4/4 tests 006 passed; повний ESLint, TypeScript, Prettier та diff-check passed. Build зупинився на мережевому завантаженні Geist/Geist Mono з Google Fonts. Незалежний повторний review не виконувався.

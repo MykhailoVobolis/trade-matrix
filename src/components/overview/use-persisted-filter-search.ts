@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
+import { useAuthSessionStore } from "@/lib/auth/auth-session-store";
 
 import type { OverviewFilterOption } from "@/lib/overview/overview-api";
 import {
@@ -76,9 +77,11 @@ function readProductSearchTerms(
 
 export function useProductSearchTerms(
   module: FilterOptionsModule,
-  scopeKey: string,
+  filterScopeKey: string,
   enabled = true,
 ) {
+  const userId = useAuthSessionStore((state) => state.currentUser?.id ?? null);
+  const scopeKey = JSON.stringify([userId, filterScopeKey]);
   const navigationSource = useFilterNavigationSource();
   const isDrilldownNavigation =
     navigationSource === DASHBOARD_FILTER_NAVIGATION_DRILLDOWN;
@@ -89,9 +92,10 @@ export function useProductSearchTerms(
     searchTerms: ProductSearchTerm[];
   }>(() => ({
     scopeKey,
-    searchTerms: isDrilldownNavigation
-      ? []
-      : readProductSearchTerms(module, scopeKey),
+    searchTerms:
+      isDrilldownNavigation || !userId
+        ? []
+        : readProductSearchTerms(module, scopeKey),
   }));
   useEffect(() => {
     if (!enabled) return;
@@ -100,29 +104,31 @@ export function useProductSearchTerms(
       if (cancelled) return;
       setScopedSearchTerms({
         scopeKey,
-        searchTerms: isDrilldownNavigation
-          ? []
-          : readProductSearchTerms(module, scopeKey),
+        searchTerms:
+          isDrilldownNavigation || !userId
+            ? []
+            : readProductSearchTerms(module, scopeKey),
       });
       setHydratedScope(storageScope);
     });
     return () => {
       cancelled = true;
     };
-  }, [enabled, isDrilldownNavigation, module, scopeKey, storageScope]);
+  }, [enabled, isDrilldownNavigation, module, scopeKey, storageScope, userId]);
   const searchTerms = useMemo(
     () =>
       scopedSearchTerms.scopeKey === scopeKey
         ? scopedSearchTerms.searchTerms
-        : isDrilldownNavigation
+        : isDrilldownNavigation || !userId
           ? []
           : readProductSearchTerms(module, scopeKey),
-    [isDrilldownNavigation, module, scopeKey, scopedSearchTerms],
+    [isDrilldownNavigation, module, scopeKey, scopedSearchTerms, userId],
   );
 
   useEffect(() => {
     if (
       !enabled ||
+      !userId ||
       hydratedScope !== storageScope ||
       typeof window === "undefined" ||
       isDrilldownNavigation ||
@@ -153,6 +159,7 @@ export function useProductSearchTerms(
     module,
     scopeKey,
     scopedSearchTerms,
+    userId,
   ]);
 
   const addSearchTerm = useCallback(
@@ -280,17 +287,31 @@ function useFilterNavigationSource() {
 }
 
 export function usePersistedFilterSearch(
-  storageKey: string,
+  filterStorageKey: string,
   hasSelectedValues: boolean,
 ) {
+  const userId = useAuthSessionStore((state) => state.currentUser?.id ?? null);
+  const storageKey = JSON.stringify([userId, filterStorageKey]);
   const navigationSource = useFilterNavigationSource();
   const isDrilldownNavigation =
     navigationSource === DASHBOARD_FILTER_NAVIGATION_DRILLDOWN;
-  const [searchValue, setSearchValue] = useState(() =>
-    readPersistedSearchValue(
+  const [searchState, setSearchState] = useState(() => ({
+    storageKey,
+    value: readPersistedSearchValue(
       storageKey,
-      hasSelectedValues && !isDrilldownNavigation,
+      Boolean(userId) && hasSelectedValues && !isDrilldownNavigation,
     ),
+  }));
+  const searchValue =
+    searchState.storageKey === storageKey
+      ? searchState.value
+      : readPersistedSearchValue(
+          storageKey,
+          Boolean(userId) && hasSelectedValues && !isDrilldownNavigation,
+        );
+  const setSearchValue = useCallback(
+    (value: string) => setSearchState({ storageKey, value }),
+    [storageKey],
   );
   const previousNavigationSourceRef = useRef(navigationSource);
   const skipNextPersistenceRef = useRef(false);
@@ -312,10 +333,10 @@ export function usePersistedFilterSearch(
     }
 
     previousNavigationSourceRef.current = navigationSource;
-  }, [hasSelectedValues, navigationSource, storageKey]);
+  }, [hasSelectedValues, navigationSource, storageKey, setSearchValue]);
 
   useEffect(() => {
-    if (typeof window === "undefined" || isDrilldownNavigation) {
+    if (!userId || typeof window === "undefined" || isDrilldownNavigation) {
       return;
     }
 
@@ -333,7 +354,13 @@ export function usePersistedFilterSearch(
     } catch {
       // Search persistence is optional when browser storage is unavailable.
     }
-  }, [hasSelectedValues, isDrilldownNavigation, searchValue, storageKey]);
+  }, [
+    hasSelectedValues,
+    isDrilldownNavigation,
+    searchValue,
+    storageKey,
+    userId,
+  ]);
 
   return [searchValue, setSearchValue] as const;
 }

@@ -1,7 +1,11 @@
 import { queryOptions, type QueryClient } from "@tanstack/react-query";
 
-import { getRegistryImportStatsRequest } from "@/lib/tables/tables-api";
+import {
+  getRegistryImportsRequest,
+  getRegistryImportStatsRequest,
+} from "@/lib/tables/tables-api";
 import type {
+  RegistryImportItem,
   RegistryImportStats,
   RegistryImportStatus,
 } from "@/lib/tables/tables-api";
@@ -83,4 +87,59 @@ export async function invalidateRegistryImportAnalyticsQueries(
   await Promise.all([
     ...queryKeys.map((queryKey) => queryClient.invalidateQueries({ queryKey })),
   ]);
+}
+
+export function getRegistryImportBatchQueryOptions(
+  accessToken: string | null,
+  ids: readonly string[],
+  startedAt?: number,
+) {
+  return queryOptions({
+    queryKey: [
+      "registry-imports",
+      "upload-feedback",
+      accessToken,
+      ids,
+      startedAt,
+    ],
+    enabled: Boolean(accessToken && ids.length),
+    queryFn: async ({ signal }): Promise<RegistryImportItem[]> => {
+      if (!accessToken) throw new Error("Authentication required.");
+      const remaining = new Set(ids);
+      const items = new Map<string, RegistryImportItem>();
+      const perPage = 100;
+      for (let page = 1; remaining.size > 0; page += 1) {
+        signal.throwIfAborted();
+        const result = await getRegistryImportsRequest({
+          accessToken,
+          page,
+          perPage,
+        });
+        signal.throwIfAborted();
+        for (const item of result.items) {
+          if (remaining.delete(item.id)) items.set(item.id, item);
+        }
+        if (result.items.length === 0 || page * perPage >= result.total) break;
+      }
+      return Array.from(items.values());
+    },
+    refetchOnWindowFocus: false,
+    refetchIntervalInBackground: false,
+    refetchInterval: (query) => {
+      const items = query.state.data;
+      if (!items) return IMPORT_ACTIVE_POLLING_INTERVAL_MS;
+      if (
+        items.some(
+          (item) => item.status === "queued" || item.status === "processing",
+        )
+      )
+        return IMPORT_ACTIVE_POLLING_INTERVAL_MS;
+      if (
+        items.length < ids.length ||
+        items.some((item) => item.status === "awaiting_mapping")
+      )
+        return IMPORT_WAITING_POLLING_INTERVAL_MS;
+      return false;
+    },
+  });
 }
