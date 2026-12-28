@@ -600,9 +600,11 @@ function restoreFrozenStyles(snapshot: FrozenStyleSnapshot) {
 export async function exportDashboardPdf({
   exportNode,
   fileName,
+  isCurrentScope,
 }: {
   exportNode: HTMLElement;
   fileName: string;
+  isCurrentScope?: () => boolean;
 }) {
   if ("fonts" in document) {
     await Promise.race([
@@ -786,7 +788,9 @@ export async function exportDashboardPdf({
       cursorY += 2;
     }
 
-    pdf.save(fileName);
+    if (!isCurrentScope || isCurrentScope()) {
+      pdf.save(fileName);
+    }
   } finally {
     if (frozenStyles) {
       restoreFrozenStyles(frozenStyles);

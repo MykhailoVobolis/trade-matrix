@@ -59,26 +59,38 @@ import { demoAuthUser, getAuthUserInitials } from "@/lib/auth/auth-model";
 import { useAuthSessionStore } from "@/lib/auth/auth-session-store";
 import { useAuthRecoveryStore } from "@/lib/auth/auth-recovery-store";
 import { useAuthTwoFactorStore } from "@/lib/auth/auth-two-factor-store";
+import {
+  DASHBOARD_FILTER_NAVIGATION_PARAM,
+  DASHBOARD_FILTER_NAVIGATION_SIDEBAR,
+} from "@/lib/overview/overview-drilldown";
+
+function getSidebarNavigationHref(pathname: string) {
+  const params = new URLSearchParams({
+    [DASHBOARD_FILTER_NAVIGATION_PARAM]: DASHBOARD_FILTER_NAVIGATION_SIDEBAR,
+  });
+
+  return `${pathname}?${params.toString()}`;
+}
 
 const navigationItems = [
   {
     title: "Огляд",
-    href: "/app",
+    href: getSidebarNavigationHref("/app"),
     icon: HouseIcon,
   },
   {
     title: "Постачальники",
-    href: "/app/suppliers",
+    href: getSidebarNavigationHref("/app/suppliers"),
     icon: Building2Icon,
   },
   {
     title: "Покупці",
-    href: "/app/buyers",
+    href: getSidebarNavigationHref("/app/buyers"),
     icon: UsersIcon,
   },
   {
     title: "Продукти",
-    href: "/app/products",
+    href: getSidebarNavigationHref("/app/products"),
     icon: PackageIcon,
   },
   {
@@ -112,11 +124,13 @@ const themeOptions = [
 ] as const;
 
 function isItemActive(pathname: string, href: string) {
-  if (href === "/app") {
-    return pathname === href;
+  const itemPathname = href.split("?", 1)[0];
+
+  if (itemPathname === "/app") {
+    return pathname === itemPathname;
   }
 
-  return pathname === href || pathname.startsWith(`${href}/`);
+  return pathname === itemPathname || pathname.startsWith(`${itemPathname}/`);
 }
 
 export function AppSidebar() {

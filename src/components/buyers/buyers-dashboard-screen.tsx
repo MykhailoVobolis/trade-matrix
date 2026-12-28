@@ -830,7 +830,10 @@ function BuyersRankingSheet({
     page,
     limit,
     accessToken,
-    enabled: open && Boolean(dimension),
+    enabled:
+      open &&
+      Boolean(dimension) &&
+      (state.buyerTaxNumbers.length > 0 || state.buyerRegionCodes.length > 0),
   });
 
   const response = rankingsQuery.data;
@@ -941,7 +944,15 @@ function BuyersRankingSheet({
           </div>
 
           <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3">
-            {rankingsQuery.isLoading ? (
+            {state.buyerTaxNumbers.length === 0 &&
+            state.buyerRegionCodes.length === 0 ? (
+              <div className="flex min-h-full items-center justify-center py-10">
+                <p className="text-sm text-muted-foreground">
+                  Виберіть покупця або регіон покупця, щоб переглянути повний
+                  рейтинг.
+                </p>
+              </div>
+            ) : rankingsQuery.isLoading ? (
               <div className="space-y-2">
                 {Array.from({ length: 8 }).map((_, index) => (
                   <div
@@ -1322,6 +1333,7 @@ function BuyersOperationsTable({
   onUpdateTableState,
   onExport,
   isExportPending,
+  isExportDisabled,
   pendingExportFormat,
 }: {
   rows: BuyersTableResponse["items"];
@@ -1334,6 +1346,7 @@ function BuyersOperationsTable({
   onUpdateTableState: (patch: Partial<OverviewTableState>) => void;
   onExport: (format: OverviewExportFormat) => void;
   isExportPending: boolean;
+  isExportDisabled: boolean;
   pendingExportFormat: OverviewExportFormat | null;
 }) {
   const [hiddenColumns, setHiddenColumns] = useState<Record<string, boolean>>(
@@ -1514,11 +1527,13 @@ function BuyersOperationsTable({
 
               <DropdownMenu>
                 <DropdownMenuTrigger
-                  disabled={isExportPending || total === 0}
+                  disabled={isExportPending || isExportDisabled || total === 0}
                   render={
                     <Button
                       className="h-8 rounded-lg px-3"
-                      disabled={isExportPending || total === 0}
+                      disabled={
+                        isExportPending || isExportDisabled || total === 0
+                      }
                     >
                       {isExportPending ? (
                         <span
@@ -1543,14 +1558,18 @@ function BuyersOperationsTable({
                 />
                 <DropdownMenuContent align="end" className="min-w-40">
                   <DropdownMenuItem
-                    disabled={isExportPending || total === 0}
+                    disabled={
+                      isExportPending || isExportDisabled || total === 0
+                    }
                     onClick={() => onExport("xlsx")}
                   >
                     <FileSpreadsheetIcon />
                     XLSX
                   </DropdownMenuItem>
                   <DropdownMenuItem
-                    disabled={isExportPending || total === 0}
+                    disabled={
+                      isExportPending || isExportDisabled || total === 0
+                    }
                     onClick={() => onExport("csv")}
                   >
                     <FileTextIcon />
@@ -1793,7 +1812,13 @@ export function BuyersDashboardScreen({
         onResetFilters={onResetFilters}
         onExportPdf={onExportPdf}
         isPdfExportPending={isPdfExportPending}
-        isPdfExportDisabled={!hasBuyersData}
+        isPdfExportDisabled={
+          (state.buyerTaxNumbers.length === 0 &&
+            state.buyerRegionCodes.length === 0) ||
+          !hasBuyersData ||
+          isDashboardLoading ||
+          isDashboardFetching
+        }
       />
 
       <BuyersKpiGrid
@@ -1851,6 +1876,10 @@ export function BuyersDashboardScreen({
         onUpdateTableState={onUpdateTableState}
         onExport={onExport}
         isExportPending={isExportPending}
+        isExportDisabled={
+          state.buyerTaxNumbers.length === 0 &&
+          state.buyerRegionCodes.length === 0
+        }
         pendingExportFormat={pendingExportFormat}
       />
     </section>

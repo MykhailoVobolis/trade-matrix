@@ -1,6 +1,13 @@
 "use client";
 
-import { startTransition, useEffect, useMemo, useRef, useState } from "react";
+import {
+  startTransition,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { flushSync } from "react-dom";
 import { useMutation } from "@tanstack/react-query";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
@@ -13,6 +20,7 @@ import {
   exportThemeVariables,
 } from "@/lib/pdf/dashboard-pdf-export";
 import {
+  buildOverviewBaseSearchParams,
   exportOverviewRequest,
   getOverviewFilterOptionsRequest,
   type OverviewExportFormat,
@@ -33,11 +41,28 @@ import {
   type OverviewFilterValues,
   type OverviewTableState,
 } from "@/lib/overview/overview-url-state";
+import {
+  DASHBOARD_FILTER_NAVIGATION_DRILLDOWN,
+  DASHBOARD_FILTER_NAVIGATION_PARAM,
+  DASHBOARD_FILTER_NAVIGATION_SIDEBAR,
+} from "@/lib/overview/overview-drilldown";
 
-function createUrl(pathname: string, state: OverviewFilterState) {
+function createUrl(
+  pathname: string,
+  state: OverviewFilterState,
+  preserveDrilldownContext = false,
+) {
   const params = serializeOverviewSearchParams(
     normalizeOverviewFilterState(state),
   );
+
+  if (preserveDrilldownContext) {
+    params.set(
+      DASHBOARD_FILTER_NAVIGATION_PARAM,
+      DASHBOARD_FILTER_NAVIGATION_DRILLDOWN,
+    );
+  }
+
   const queryString = params.toString();
 
   return queryString ? `${pathname}?${queryString}` : pathname;
@@ -107,20 +132,37 @@ export function OverviewDashboardClient() {
     [searchParams],
   );
   const searchParamsString = searchParams.toString();
+  const navigationSource = searchParams.get(DASHBOARD_FILTER_NAVIGATION_PARAM);
+  const isSidebarNavigation =
+    navigationSource === DASHBOARD_FILTER_NAVIGATION_SIDEBAR;
+  const isDrilldownNavigation =
+    navigationSource === DASHBOARD_FILTER_NAVIGATION_DRILLDOWN;
   const persistedState = useMemo(
     () =>
-      typeof window !== "undefined" && !searchParamsString
+      typeof window !== "undefined" &&
+      (!searchParamsString || isSidebarNavigation)
         ? readPersistedOverviewFilterState()
         : null,
-    [searchParamsString],
+    [isSidebarNavigation, searchParamsString],
   );
   const state = persistedState ?? parsedState;
-
-  useEffect(() => {
-    persistOverviewFilterState(state);
+  const currentStateRef = useRef(state);
+  useLayoutEffect(() => {
+    currentStateRef.current = state;
   }, [state]);
 
   useEffect(() => {
+    if (isSidebarNavigation) {
+      const targetUrl = persistedState
+        ? createUrl(pathname, persistedState)
+        : pathname;
+
+      startTransition(() => {
+        router.replace(targetUrl, { scroll: false });
+      });
+      return;
+    }
+
     if (searchParamsString || !persistedState) {
       return;
     }
@@ -130,7 +172,13 @@ export function OverviewDashboardClient() {
         scroll: false,
       });
     });
-  }, [pathname, persistedState, router, searchParamsString]);
+  }, [
+    isSidebarNavigation,
+    pathname,
+    persistedState,
+    router,
+    searchParamsString,
+  ]);
 
   const overviewQuery = useOverviewQuery({
     state,
@@ -152,18 +200,32 @@ export function OverviewDashboardClient() {
       suppliers: {},
     });
   const exportMutation = useMutation({
-    mutationFn: async (format: OverviewExportFormat) => {
+    mutationFn: async ({
+      format,
+      exportState,
+    }: {
+      format: OverviewExportFormat;
+      exportState: OverviewFilterState;
+      scopeKey: string;
+    }) => {
       if (!accessToken) {
         throw new Error("Authentication required.");
       }
 
       return exportOverviewRequest({
-        state,
+        state: exportState,
         format,
         accessToken,
       });
     },
-    onSuccess: ({ blob, fileName }) => {
+    onSuccess: ({ blob, fileName }, variables) => {
+      if (
+        buildOverviewBaseSearchParams(currentStateRef.current).toString() !==
+        variables.scopeKey
+      ) {
+        return;
+      }
+
       const objectUrl = URL.createObjectURL(blob);
       const anchor = document.createElement("a");
       anchor.href = objectUrl;
@@ -178,11 +240,21 @@ export function OverviewDashboardClient() {
     },
   });
 
-  function replaceState(nextState: OverviewFilterState) {
-    persistOverviewFilterState(nextState);
+  function replaceState(
+    nextState: OverviewFilterState,
+    preserveDrilldownContext = false,
+  ) {
+    const keepDrilldownContext =
+      preserveDrilldownContext && isDrilldownNavigation;
+
+    if (!keepDrilldownContext) {
+      persistOverviewFilterState(nextState);
+    }
 
     startTransition(() => {
-      router.replace(createUrl(pathname, nextState), { scroll: false });
+      router.replace(createUrl(pathname, nextState, keepDrilldownContext), {
+        scroll: false,
+      });
     });
   }
 
@@ -198,13 +270,16 @@ export function OverviewDashboardClient() {
   }
 
   function updateTableState(patch: Partial<OverviewTableState>) {
-    replaceState({
-      ...state,
-      table: {
-        ...state.table,
-        ...patch,
+    replaceState(
+      {
+        ...state,
+        table: {
+          ...state.table,
+          ...patch,
+        },
       },
-    });
+      true,
+    );
   }
 
   function resetFilters() {
@@ -212,7 +287,13 @@ export function OverviewDashboardClient() {
   }
 
   async function exportPdf() {
+    const exportState = currentStateRef.current;
+    const scopeKey = buildOverviewBaseSearchParams(exportState).toString();
+
     if (!exportReportRef.current || isPdfExportPending || !accessToken) {
+      return;
+    }
+    if (!overviewQuery.data || overviewQuery.isFetching) {
       return;
     }
 
@@ -226,14 +307,29 @@ export function OverviewDashboardClient() {
         throw new Error("PDF export container is unavailable.");
       }
 
-      const resolvedLabels = await resolveFilterLabels(state, accessToken);
+      const resolvedLabels = await resolveFilterLabels(
+        exportState,
+        accessToken,
+      );
+
+      if (
+        buildOverviewBaseSearchParams(currentStateRef.current).toString() !==
+          scopeKey ||
+        overviewQuery.isFetching
+      ) {
+        return;
+      }
+
       flushSync(() => {
         setPrintFilterLabels(resolvedLabels);
       });
 
       await exportDashboardPdf({
         exportNode,
-        fileName: `overview-report-${state.dateFrom}-${state.dateTo}.pdf`,
+        fileName: `overview-report-${exportState.dateFrom}-${exportState.dateTo}.pdf`,
+        isCurrentScope: () =>
+          buildOverviewBaseSearchParams(currentStateRef.current).toString() ===
+            scopeKey && !overviewQuery.isFetching,
       });
     } catch (error) {
       setPdfExportError(
@@ -272,8 +368,13 @@ export function OverviewDashboardClient() {
         isPdfExportPending={isPdfExportPending}
         pdfExportError={pdfExportError}
         onExport={(format) => {
+          const exportState = currentStateRef.current;
           setPendingExportFormat(format);
-          exportMutation.mutate(format);
+          exportMutation.mutate({
+            format,
+            exportState,
+            scopeKey: buildOverviewBaseSearchParams(exportState).toString(),
+          });
         }}
         isExportPending={exportMutation.isPending}
         pendingExportFormat={pendingExportFormat}

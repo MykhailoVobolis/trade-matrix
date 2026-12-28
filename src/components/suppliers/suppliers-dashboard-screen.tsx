@@ -348,7 +348,11 @@ function SuppliersRankingSheet({
     page,
     limit,
     accessToken,
-    enabled: open && Boolean(dimension),
+    enabled:
+      open &&
+      Boolean(dimension) &&
+      (state.supplierTaxNumbers.length > 0 ||
+        state.buyerRegionCodes.length > 0),
   });
 
   const response = rankingsQuery.data;
@@ -458,7 +462,15 @@ function SuppliersRankingSheet({
           </div>
 
           <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3">
-            {rankingsQuery.isLoading ? (
+            {state.supplierTaxNumbers.length === 0 &&
+            state.buyerRegionCodes.length === 0 ? (
+              <div className="flex min-h-full items-center justify-center py-10">
+                <p className="text-sm text-muted-foreground">
+                  Виберіть постачальника або регіон покупця, щоб переглянути
+                  повний рейтинг.
+                </p>
+              </div>
+            ) : rankingsQuery.isLoading ? (
               <div className="space-y-2">
                 {Array.from({ length: 8 }).map((_, index) => (
                   <div
@@ -1208,6 +1220,7 @@ function SuppliersOperationsTable({
   onUpdateTableState,
   onExport,
   isExportPending,
+  isExportDisabled,
   pendingExportFormat,
 }: {
   rows: SuppliersTableResponse["items"];
@@ -1220,6 +1233,7 @@ function SuppliersOperationsTable({
   onUpdateTableState: (patch: Partial<OverviewTableState>) => void;
   onExport: (format: OverviewExportFormat) => void;
   isExportPending: boolean;
+  isExportDisabled: boolean;
   pendingExportFormat: OverviewExportFormat | null;
 }) {
   const [hiddenColumns, setHiddenColumns] = useState<Record<string, boolean>>(
@@ -1400,11 +1414,13 @@ function SuppliersOperationsTable({
 
               <DropdownMenu>
                 <DropdownMenuTrigger
-                  disabled={isExportPending || total === 0}
+                  disabled={isExportPending || isExportDisabled || total === 0}
                   render={
                     <Button
                       className="h-8 rounded-lg px-3"
-                      disabled={isExportPending || total === 0}
+                      disabled={
+                        isExportPending || isExportDisabled || total === 0
+                      }
                     >
                       {isExportPending ? (
                         <span
@@ -1429,14 +1445,18 @@ function SuppliersOperationsTable({
                 />
                 <DropdownMenuContent align="end" className="min-w-40">
                   <DropdownMenuItem
-                    disabled={isExportPending || total === 0}
+                    disabled={
+                      isExportPending || isExportDisabled || total === 0
+                    }
                     onClick={() => onExport("xlsx")}
                   >
                     <FileSpreadsheetIcon />
                     XLSX
                   </DropdownMenuItem>
                   <DropdownMenuItem
-                    disabled={isExportPending || total === 0}
+                    disabled={
+                      isExportPending || isExportDisabled || total === 0
+                    }
                     onClick={() => onExport("csv")}
                   >
                     <FileTextIcon />
@@ -1677,7 +1697,13 @@ export function SuppliersDashboardScreen({
         onResetFilters={onResetFilters}
         onExportPdf={onExportPdf}
         isPdfExportPending={isPdfExportPending}
-        isPdfExportDisabled={!hasSuppliersData}
+        isPdfExportDisabled={
+          (state.supplierTaxNumbers.length === 0 &&
+            state.buyerRegionCodes.length === 0) ||
+          !hasSuppliersData ||
+          isDashboardLoading ||
+          isDashboardFetching
+        }
       />
 
       <SuppliersKpiGrid
@@ -1744,6 +1770,10 @@ export function SuppliersDashboardScreen({
         onUpdateTableState={onUpdateTableState}
         onExport={onExport}
         isExportPending={isExportPending}
+        isExportDisabled={
+          state.supplierTaxNumbers.length === 0 &&
+          state.buyerRegionCodes.length === 0
+        }
         pendingExportFormat={pendingExportFormat}
       />
     </section>

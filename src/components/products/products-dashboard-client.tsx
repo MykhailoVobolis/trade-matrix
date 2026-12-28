@@ -1,6 +1,13 @@
 "use client";
 
-import { startTransition, useEffect, useMemo, useRef, useState } from "react";
+import {
+  startTransition,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { flushSync } from "react-dom";
 import { useMutation } from "@tanstack/react-query";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
@@ -22,6 +29,12 @@ import {
   serializeProductsSearchParams,
 } from "@/lib/products/products-url-state";
 import {
+  DASHBOARD_FILTER_NAVIGATION_DRILLDOWN,
+  DASHBOARD_FILTER_NAVIGATION_PARAM,
+  DASHBOARD_FILTER_NAVIGATION_SIDEBAR,
+} from "@/lib/overview/overview-drilldown";
+import {
+  buildProductsBaseSearchParams,
   exportProductsRequest,
   getProductsFilterOptionsRequest,
   type ProductsFilterOptionsDimension,
@@ -42,8 +55,20 @@ type ProductsPrintFilterLabels = {
   suppliers: Record<string, string>;
 };
 
-function createUrl(pathname: string, state: OverviewFilterState) {
+function createUrl(
+  pathname: string,
+  state: OverviewFilterState,
+  preserveDrilldownContext = false,
+) {
   const params = serializeProductsSearchParams(state);
+
+  if (preserveDrilldownContext) {
+    params.set(
+      DASHBOARD_FILTER_NAVIGATION_PARAM,
+      DASHBOARD_FILTER_NAVIGATION_DRILLDOWN,
+    );
+  }
+
   const queryString = params.toString();
 
   return queryString ? `${pathname}?${queryString}` : pathname;
@@ -106,20 +131,37 @@ export function ProductsDashboardClient() {
     [searchParams],
   );
   const searchParamsString = searchParams.toString();
+  const navigationSource = searchParams.get(DASHBOARD_FILTER_NAVIGATION_PARAM);
+  const isSidebarNavigation =
+    navigationSource === DASHBOARD_FILTER_NAVIGATION_SIDEBAR;
+  const isDrilldownNavigation =
+    navigationSource === DASHBOARD_FILTER_NAVIGATION_DRILLDOWN;
   const persistedState = useMemo(
     () =>
-      typeof window !== "undefined" && !searchParamsString
+      typeof window !== "undefined" &&
+      (!searchParamsString || isSidebarNavigation)
         ? readPersistedProductsFilterState()
         : null,
-    [searchParamsString],
+    [isSidebarNavigation, searchParamsString],
   );
   const state = persistedState ?? parsedState;
-
-  useEffect(() => {
-    persistProductsFilterState(state);
+  const currentStateRef = useRef(state);
+  useLayoutEffect(() => {
+    currentStateRef.current = state;
   }, [state]);
 
   useEffect(() => {
+    if (isSidebarNavigation) {
+      const targetUrl = persistedState
+        ? createUrl(pathname, persistedState)
+        : pathname;
+
+      startTransition(() => {
+        router.replace(targetUrl, { scroll: false });
+      });
+      return;
+    }
+
     if (searchParamsString || !persistedState) {
       return;
     }
@@ -127,7 +169,13 @@ export function ProductsDashboardClient() {
     startTransition(() => {
       router.replace(createUrl(pathname, persistedState), { scroll: false });
     });
-  }, [pathname, persistedState, router, searchParamsString]);
+  }, [
+    isSidebarNavigation,
+    pathname,
+    persistedState,
+    router,
+    searchParamsString,
+  ]);
 
   const dashboardQuery = useProductsDashboardQuery({
     state,
@@ -148,18 +196,32 @@ export function ProductsDashboardClient() {
       suppliers: {},
     });
   const exportMutation = useMutation({
-    mutationFn: async (format: OverviewExportFormat) => {
+    mutationFn: async ({
+      format,
+      exportState,
+    }: {
+      format: OverviewExportFormat;
+      exportState: OverviewFilterState;
+      scopeKey: string;
+    }) => {
       if (!accessToken) {
         throw new Error("Authentication required.");
       }
 
       return exportProductsRequest({
-        state,
+        state: exportState,
         format,
         accessToken,
       });
     },
-    onSuccess: ({ blob, fileName }) => {
+    onSuccess: ({ blob, fileName }, variables) => {
+      if (
+        buildProductsBaseSearchParams(currentStateRef.current).toString() !==
+        variables.scopeKey
+      ) {
+        return;
+      }
+
       const objectUrl = URL.createObjectURL(blob);
       const anchor = document.createElement("a");
       anchor.href = objectUrl;
@@ -174,12 +236,23 @@ export function ProductsDashboardClient() {
     },
   });
 
-  function replaceState(nextState: OverviewFilterState) {
+  function replaceState(
+    nextState: OverviewFilterState,
+    preserveDrilldownContext = false,
+  ) {
     const normalizedState = normalizeProductsFilterState(nextState);
-    persistProductsFilterState(normalizedState);
+    const keepDrilldownContext =
+      preserveDrilldownContext && isDrilldownNavigation;
+
+    if (!keepDrilldownContext) {
+      persistProductsFilterState(normalizedState);
+    }
 
     startTransition(() => {
-      router.replace(createUrl(pathname, normalizedState), { scroll: false });
+      router.replace(
+        createUrl(pathname, normalizedState, keepDrilldownContext),
+        { scroll: false },
+      );
     });
   }
 
@@ -195,13 +268,16 @@ export function ProductsDashboardClient() {
   }
 
   function updateTableState(patch: Partial<OverviewTableState>) {
-    replaceState({
-      ...state,
-      table: {
-        ...state.table,
-        ...patch,
+    replaceState(
+      {
+        ...state,
+        table: {
+          ...state.table,
+          ...patch,
+        },
       },
-    });
+      true,
+    );
   }
 
   function resetFilters() {
@@ -209,14 +285,31 @@ export function ProductsDashboardClient() {
   }
 
   async function exportPdf() {
+    const exportState = currentStateRef.current;
+    const scopeKey = buildProductsBaseSearchParams(exportState).toString();
+
     if (!exportReportRef.current || isPdfExportPending || !accessToken) {
+      return;
+    }
+    if (!dashboardQuery.data || dashboardQuery.isFetching) {
       return;
     }
 
     setIsPdfExportPending(true);
 
     try {
-      const resolvedLabels = await resolveFilterLabels(state, accessToken);
+      const resolvedLabels = await resolveFilterLabels(
+        exportState,
+        accessToken,
+      );
+
+      if (
+        buildProductsBaseSearchParams(currentStateRef.current).toString() !==
+          scopeKey ||
+        dashboardQuery.isFetching
+      ) {
+        return;
+      }
 
       flushSync(() => {
         setPrintFilterLabels(resolvedLabels);
@@ -224,7 +317,10 @@ export function ProductsDashboardClient() {
 
       await exportDashboardPdf({
         exportNode: exportReportRef.current,
-        fileName: `products-report-${state.dateFrom}-${state.dateTo}.pdf`,
+        fileName: `products-report-${exportState.dateFrom}-${exportState.dateTo}.pdf`,
+        isCurrentScope: () =>
+          buildProductsBaseSearchParams(currentStateRef.current).toString() ===
+            scopeKey && !dashboardQuery.isFetching,
       });
     } finally {
       setIsPdfExportPending(false);
@@ -254,8 +350,13 @@ export function ProductsDashboardClient() {
           void tableQuery.refetch();
         }}
         onExport={(format) => {
+          const exportState = currentStateRef.current;
           setPendingExportFormat(format);
-          exportMutation.mutate(format);
+          exportMutation.mutate({
+            format,
+            exportState,
+            scopeKey: buildProductsBaseSearchParams(exportState).toString(),
+          });
         }}
         isExportPending={exportMutation.isPending}
         pendingExportFormat={pendingExportFormat}

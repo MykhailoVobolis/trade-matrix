@@ -1,6 +1,13 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   CalendarRangeIcon,
   ChevronDownIcon,
@@ -10,7 +17,10 @@ import {
 } from "lucide-react";
 
 import { OverviewSearchableMultiSelect } from "@/components/overview/overview-searchable-multi-select";
-import { usePersistedFilterSearch } from "@/components/overview/use-persisted-filter-search";
+import {
+  usePersistedFilterSearch,
+  useProductSearchTerms,
+} from "@/components/overview/use-persisted-filter-search";
 import { Button } from "@/components/ui/button";
 import { Calendar } from "@/components/ui/calendar";
 import {
@@ -29,6 +39,7 @@ import type {
   OverviewFilterState,
   OverviewFilterValues,
 } from "@/lib/overview/overview-url-state";
+import { buildProductsFilterOptionsSearchParams } from "@/lib/products/products-api";
 import { useProductsFilterOptionsInfiniteQuery } from "@/lib/products/products-query";
 
 type FilterDimension =
@@ -285,18 +296,75 @@ function ProductsFilterField({
     }),
     [filterKey, state],
   );
+  const productSearchScopeKey = buildProductsFilterOptionsSearchParams({
+    state,
+    dimension: "products",
+    page: 1,
+    limit: 50,
+  }).toString();
+  const {
+    searchTerms: productSearchTerms,
+    options: productSearchOptions,
+    addSearchTerm: addProductSearchTerm,
+    removeSearchTerm: removeProductSearchTerm,
+    removeEmptySearchTerms: removeEmptyProductSearchTerms,
+    clearSearchTerms: clearProductSearchTerms,
+  } = useProductSearchTerms(
+    "products",
+    productSearchScopeKey,
+    dimension === "products",
+  );
   const optionsQuery = useProductsFilterOptionsInfiniteQuery({
     state: optionsState,
     dimension,
     search: debouncedSearchValue,
     limit: 50,
     accessToken,
-    enabled,
+    enabled:
+      enabled &&
+      !(
+        dimension === "products" &&
+        !searchValue.trim() &&
+        productSearchTerms.length > 0
+      ),
   });
+  const optionsScopeKey = buildProductsFilterOptionsSearchParams({
+    state: optionsState,
+    dimension,
+    search: debouncedSearchValue,
+    page: 1,
+    limit: 50,
+  }).toString();
+  const optionsScopeKeyRef = useRef(optionsScopeKey);
+  useLayoutEffect(() => {
+    optionsScopeKeyRef.current = optionsScopeKey;
+  }, [optionsScopeKey]);
 
+  const showingProductSearchTerms =
+    dimension === "products" &&
+    productSearchTerms.length > 0 &&
+    !searchValue.trim();
+  const isOptionsPending =
+    !showingProductSearchTerms &&
+    (debouncedSearchValue !== searchValue || optionsQuery.isPlaceholderData);
+  const selectAllCount = showingProductSearchTerms
+    ? productSearchOptions.length
+    : !isOptionsPending
+      ? optionsQuery.data?.pages[0]?.total
+      : undefined;
   const optionItems = useMemo(
-    () => optionsQuery.data?.pages.flatMap((page) => page.items) ?? [],
-    [optionsQuery.data?.pages],
+    () =>
+      showingProductSearchTerms
+        ? productSearchOptions
+        : isOptionsPending
+          ? []
+          : (optionsQuery.data?.pages.flatMap((page) => page.items) ?? []),
+    [
+      showingProductSearchTerms,
+      productSearchOptions,
+      isOptionsPending,
+      optionsQuery.data?.pages,
+    ],
   );
   const fetchNextOptionsPage = optionsQuery.fetchNextPage;
   const hasNextOptionsPage = optionsQuery.hasNextPage ?? false;
@@ -306,7 +374,10 @@ function ProductsFilterField({
 
     selectedValues.forEach((value) => {
       const matchedOption = optionItems.find((item) => item.value === value);
-      const resolvedLabel = matchedOption?.label ?? labelCache[value];
+      const resolvedLabel =
+        dimension === "buyerRegions" && value.toLowerCase() === "unknown"
+          ? "Не визначено"
+          : (matchedOption?.label ?? labelCache[value]);
 
       if (resolvedLabel) {
         labels[value] = resolvedLabel;
@@ -314,7 +385,7 @@ function ProductsFilterField({
     });
 
     return labels;
-  }, [labelCache, optionItems, selectedValues]);
+  }, [dimension, labelCache, optionItems, selectedValues]);
 
   const handleChange = useCallback(
     (values: string[]) => {
@@ -333,13 +404,38 @@ function ProductsFilterField({
       onUpdateFilters({
         [filterKey]: values,
       } as Partial<OverviewFilterValues>);
+
+      if (dimension === "products") {
+        removeEmptyProductSearchTerms(values);
+
+        if (
+          searchValue.trim() &&
+          !optionsQuery.hasNextPage &&
+          optionItems.length > 0 &&
+          optionItems.every((item) => values.includes(item.value))
+        ) {
+          addProductSearchTerm(searchValue, optionItems);
+          setSearchValue("");
+        }
+      }
     },
-    [filterKey, onUpdateFilters, optionItems],
+    [
+      dimension,
+      filterKey,
+      onUpdateFilters,
+      optionItems,
+      optionsQuery.hasNextPage,
+      addProductSearchTerm,
+      removeEmptyProductSearchTerms,
+      searchValue,
+      setSearchValue,
+    ],
   );
 
   const handleSelectAll = useCallback(async () => {
+    const requestedScopeKey = optionsScopeKey;
     let allOptions = optionItems;
-    let hasNextPage = hasNextOptionsPage;
+    let hasNextPage = !showingProductSearchTerms && hasNextOptionsPage;
 
     while (hasNextPage) {
       const result = await fetchNextOptionsPage();
@@ -348,25 +444,48 @@ function ProductsFilterField({
         throw result.error ?? new Error("Failed to load all filter options.");
       }
 
+      if (optionsScopeKeyRef.current !== requestedScopeKey) {
+        throw new Error("Filter scope changed.");
+      }
       allOptions = result.data.pages.flatMap((page) => page.items);
       hasNextPage = result.hasNextPage;
     }
 
+    if (optionsScopeKeyRef.current !== requestedScopeKey) {
+      throw new Error("Filter scope changed.");
+    }
+
+    const uniqueOptions = Array.from(
+      new Map(allOptions.map((option) => [option.value, option])).values(),
+    );
+
+    if (dimension === "products" && searchValue.trim()) {
+      addProductSearchTerm(searchValue, uniqueOptions);
+    }
+
     setLabelCache((current) => {
       const next = { ...current };
-      allOptions.forEach((item) => {
+      uniqueOptions.forEach((item) => {
         next[item.value] = item.label;
       });
       return next;
     });
     handleChange([
-      ...new Set([...selectedValues, ...allOptions.map((item) => item.value)]),
+      ...new Set([
+        ...selectedValues,
+        ...uniqueOptions.map((item) => item.value),
+      ]),
     ]);
   }, [
     fetchNextOptionsPage,
     handleChange,
     hasNextOptionsPage,
+    showingProductSearchTerms,
+    dimension,
     optionItems,
+    optionsScopeKey,
+    addProductSearchTerm,
+    searchValue,
     selectedValues,
   ]);
 
@@ -400,19 +519,36 @@ function ProductsFilterField({
       selectedValues={selectedValues}
       selectedLabels={selectedLabels}
       options={optionItems}
-      isLoading={optionsQuery.isLoading}
+      selectAllCount={selectAllCount}
+      isLoading={optionsQuery.isLoading || isOptionsPending}
       isError={Boolean(optionsQuery.error)}
       errorMessage={optionsQuery.error?.message}
       searchValue={searchValue}
       onSearchChange={setSearchValue}
-      isSearchPending={debouncedSearchValue !== searchValue}
+      isSearchPending={isOptionsPending}
+      searchTerms={
+        dimension === "products"
+          ? productSearchTerms.map((entry) => entry.term)
+          : []
+      }
+      onRemoveSearchTerm={
+        dimension === "products"
+          ? (term) => {
+              handleChange(removeProductSearchTerm(term, selectedValues));
+            }
+          : undefined
+      }
+      onClearSearchTerms={
+        dimension === "products" ? clearProductSearchTerms : undefined
+      }
+      clearSearchOnSelectAll={dimension === "products"}
       onChange={handleChange}
       onSelectAll={
         dimension === "products" || dimension === "uktzed"
           ? handleSelectAll
           : undefined
       }
-      hasMore={optionsQuery.hasNextPage}
+      hasMore={showingProductSearchTerms ? false : optionsQuery.hasNextPage}
       isLoadingMore={optionsQuery.isFetchingNextPage}
       popupMinWidth={popupMinWidth}
       onLoadMore={() => {

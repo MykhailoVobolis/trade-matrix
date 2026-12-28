@@ -4,7 +4,7 @@ import type {
 } from "@/lib/overview/overview-url-state";
 import { getDefaultOverviewFilterState } from "@/lib/overview/overview-url-state";
 
-export const BUYERS_FILTER_STATE_STORAGE_KEY = "buyers-filter-state";
+export const BUYERS_FILTER_STATE_STORAGE_KEY = "buyers-filter-state-manual-v1";
 
 const TABLE_LIMIT_OPTIONS = new Set([5, 10, 20, 50, 100]);
 const BUYERS_SORT_BY_OPTIONS = new Set<OverviewTableSortBy>([
